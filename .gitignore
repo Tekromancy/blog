@@ -30,3 +30,7 @@ pnpm-debug.log*
 
 # Impeccable developer-local config (keep shared .impeccable/* tracked)
 .impeccable/config.local.json
+
+# Agent & editor local configs
+.gemini/
+.github/hooks/impeccable.json
