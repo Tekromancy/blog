@@ -47,7 +47,8 @@ A pre-flight SSRF check performs resolution at `T0`, validates the returned IP a
 |  [ALT] Env Proxy + 302 Pivot:                                                     |
 |        DefaultTransport uses ProxyFromEnvironment (HTTP_PROXY=127.0.0.1:8080)       |
 |        OR public webhook returns 302 Location: http://169.254.169.254/            |
-|        and forwards original Authorization / Cookie headers cross-origin.          |
+|        (Go strips Auth/Cookie cross-domain, but KEEPS them on subdomain pivots;   |
+|        curl and hand-rolled fetch wrappers forward them unconditionally.)         |
 |                                                                                   |
 +-----------------------------------------------------------------------------------+
 ```
@@ -55,7 +56,7 @@ A pre-flight SSRF check performs resolution at `T0`, validates the returned IP a
 Even when `T0` uses a single lookup, three secondary traps routinely defeat naive defenses:
 
 - **`Proxy: http.ProxyFromEnvironment` bypasses `DialContext` target checks**: If an attacker or misconfigured unit sets `HTTP_PROXY` or `HTTPS_PROXY`, Go's default transport dials the proxy host instead of the target URL host, or forwards raw proxy requests straight to loopback. Explicitly setting **`Proxy: nil`** neutralizes environment-based proxy redirection.
-- **Unrestricted `CheckRedirect` pivots and credential leaks**: An allowlisted `https://public.example/callback` endpoint can reply with `302 Found` and `Location: http://169.254.169.254/latest/meta-data/`—and unless you strip `Authorization`, `Cookie`, and `Proxy-Authorization` whenever the redirect crosses `scheme + host`, the client dutifully hands your bearer tokens to the redirected target.
+- **Unrestricted `CheckRedirect` pivots and credential leaks**: An allowlisted `https://public.example/callback` endpoint can reply with `302 Found` and `Location: http://169.254.169.254/latest/meta-data/`. Go's `net/http` already strips `Authorization` and `Cookie` when the redirect crosses to a *different domain* (`shouldCopyHeaderOnRedirect` permits them only for the same domain or a subdomain)—but it *keeps* them on same-domain and subdomain pivots (`public.example` → `evil.public.example`), and other clients (`curl -L`, hand-rolled `fetch` wrappers) forward them unconditionally. Strip `Authorization`, `Cookie`, and `Proxy-Authorization` whenever the redirect crosses `scheme + host`, and validate every hop.
 - **Unbounded response bodies**: Calling `io.ReadAll(resp.Body)` or `await res.arrayBuffer()` against a malicious target streaming infinite chunked zeroes OOM-kills the daemon before any content parser runs.
 
 ![Zero-TOCTOU Socket Pinning Architecture in Go and Node.js](/images/ssrf-dns-rebinding-socket-pinning.jpg)
@@ -99,6 +100,7 @@ Look closely at three critical subtleties in that table:
 1. **`0.0.0.0/8` vs. `0.0.0.0`**: `Addr.IsUnspecified()` is only `true` for `0.0.0.0` exact—yet Linux treats the entire `0.0.0.0/8` ("this network", RFC 1122) specially when passed to `connect(2)`, often looping straight back to local listeners (`0.1.2.3` bypasses `IsUnspecified()`).
 2. **Teredo's Bitwise Inversion (RFC 4380 §4)**: Unlike `::ffff:0:0/96` or `64:ff9b::/96`, Teredo (`2001:0000::/32`) obfuscates the client IPv4 address in the **low 32 bits (`bits 96..127`) by XORing every bit with `0xFFFFFFFF`**. Thus `169.254.169.254` (`0xA9FEA9FE`) encodes on the wire as `0x56015601` (`:5601:5601`)!
 3. **Local-Use NAT64 (`64:ff9b:1::/48`, RFC 8215)**: Unlike the well-known `64:ff9b::/96` prefix where IPv4 always occupies bits `96..127`, RFC 8215 reserves `64:ff9b:1::/48` specifically for translating private RFC 1918 networks using *variable* RFC 6052 prefix lengths (`/32`, `/40`, `/48`, `/56`, `/64`, `/96`, with bits `64..71` acting as the mandatory `u` octet). Because the IPv4 byte offset depends on router configuration unknown to the client, **fail closed by rejecting the entire `64:ff9b:1::/48` prefix**.
+4. **Network-Specific NAT64 Prefixes (RFC 6052 §2.2)**: Only the well-known `/96` prefix is unwrapped above. A deployment using a network-specific prefix (NSP) with a shorter length (`/48`, `/56`, `/64`) embeds the IPv4 at a different offset and evades `/96`-only checks—add your NSP to the blocked set or unwrap it by its configured length.
 
 ![IPv6 Transition-Range Bit Layouts and Kernel IMDS Containment](/images/ssrf-ipv6-smuggling-imds-kernel-gate.jpg)
 *Figure 2: Exact 128-bit wire layouts for IPv4-mapped, NAT64, 6to4, and bitwise-inverted Teredo addresses paired with PID-1 early-boot DMI attestation and Ring-0 `nftables` + eBPF `cgroup/connect` enforcement.*
@@ -125,7 +127,7 @@ A production Go SSRF transport enforces invariants at **four concentric rings**:
 1. **URL & Hostname Normalization**: Allow only `https` (plus `http` only if explicitly opted in), reject `URL.User` credentials, trim trailing dots (`metadata.google.internal.`), and reject cloud metadata aliases (`metadata`, `metadata.google.internal`, `metadata.goog`, `instance-data`, `metadata.azure.internal`).
 2. **All-Record DNS Resolution + `netip` Transition Extraction**: Inside `Transport.DialContext`, resolve once via `resolver.LookupNetIP(ctx, "ip", host)` and validate **every** returned `A`/`AAAA` record before dialing—defeating split-horizon mixed-RR poisoning.
 3. **Literal Dialing + `net.Dialer.Control` Assertion**: Dial `net.JoinHostPort(ip.String(), port)` directly (never passing the hostname back into `innerDialer.DialContext`) while letting `http.Transport` preserve TLS `ServerName` (SNI) and `req.Host`. `innerDialer.Control` performs a synchronous `ValidateAddr()` check immediately before the kernel executes `connect(2)`.
-4. **`Proxy: nil`, Redirect Scrubbing, and `io.LimitReader`**: Prevent `HTTP_PROXY` hijacking, validate every `30x` hop inside `CheckRedirect`, strip `Authorization` / `Cookie` / `Proxy-Authorization` across origins, and bound response reads strictly.
+4. **`Proxy: nil`, Redirect Scrubbing, and `io.LimitReader`**: Prevent `HTTP_PROXY` hijacking, validate the *initial* request's scheme and userinfo in a `RoundTripper` wrapper (`CheckRedirect` only guards hops 2..N—without it, `AllowHTTP=false` is never enforced on the first request), validate every `30x` hop inside `CheckRedirect`, strip `Authorization` / `Cookie` / `Proxy-Authorization` across origins, and bound response reads strictly.
 
 ```go
 // ssrf_transport.go — Zero-TOCTOU, IPv6-transition-aware HTTP client
@@ -294,6 +296,21 @@ func ValidateURL(raw string, opts GuardOptions) (*url.URL, error) {
 	return u, nil
 }
 
+// validatedTransport enforces ValidateURL on the initial request.
+// CheckRedirect only runs on hops 2..N, so without this wrapper a
+// client.Get("http://...") with AllowHTTP=false would still dial plaintext.
+type validatedTransport struct {
+	opts GuardOptions
+	next http.RoundTripper
+}
+
+func (t *validatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, err := ValidateURL(req.URL.String(), t.opts); err != nil {
+		return nil, fmt.Errorf("request blocked: %w", err)
+	}
+	return t.next.RoundTrip(req)
+}
+
 func NewSafeHTTPClient(opts GuardOptions) *http.Client {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 15 * time.Second
@@ -362,7 +379,7 @@ func NewSafeHTTPClient(opts GuardOptions) *http.Client {
 
 	return &http.Client{
 		Timeout:   opts.Timeout,
-		Transport: transport,
+		Transport: &validatedTransport{opts: opts, next: transport},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= opts.MaxRedirects {
 				return fmt.Errorf("stopped after %d redirects", opts.MaxRedirects)
@@ -649,9 +666,9 @@ Consider the **inverted IMDS failure mode** on bare metal or an untrusted VLAN:
 - Furthermore, if `PID 1` brings interfaces `IFF_UP` and fires DHCP/bootstrap daemons *before* pushing a baseline firewall policy over `NETLINK_NETFILTER`, there is a multi-second race window where local services can leak packets or query link-local metadata unguarded.
 
 Harden early-boot Linux nodes with three strict contracts:
-1. **Arm baseline fail-closed `nftables` via `NETLINK_NETFILTER` before `IFF_UP`**: Install the default-drop ingress policy and non-root IMDS egress drop rule immediately inside `PID 1` prior to setting any link `IFF_UP`.
+1. **Arm baseline fail-closed `nftables` via `NETLINK_NETFILTER` before `IFF_UP`**: Install the baseline policy—default-drop ingress plus the IMDS egress drops (the `output` chain in §6)—immediately inside `PID 1` prior to setting any link `IFF_UP`.
 2. **Fail-Closed IMDS Gating (Explicit Opt-In + Hypervisor Attestation)**: Never probe `169.254.169.254` unless **both** an explicit boot flag (`imds=on` in `/proc/cmdline` or sealed boot config) **and** a verified virtualized hypervisor DMI/SMBIOS or `CPUID 0x40000000` signature are present.
-3. **Force `IP_TTL = 1` + IMDSv2 Session Token**: When probing legitimately, set `setsockopt(fd, IPPROTO_IP, IP_TTL, 1)` inside `net.Dialer.Control` so the kernel drops any probe routed past the local hypervisor L2 hop, require an IMDSv2 `PUT /latest/api/token` exchange with `X-aws-ec2-metadata-token-ttl-seconds`, disable redirects, and cap response size.
+3. **Force `IP_TTL = 1` + IMDSv2 Session Token**: When probing legitimately, set `setsockopt(fd, IPPROTO_IP, IP_TTL, 1)` inside `net.Dialer.Control` so the kernel drops any probe routed past the local hypervisor L2 hop, require an IMDSv2 `PUT /latest/api/token` exchange (`IMDSv2Get` below) with `X-aws-ec2-metadata-token-ttl-seconds`, disable redirects, and cap response size.
 
 ```go
 // pid1_imds_gate.go — Early-boot DMI hypervisor verification + IP_TTL=1 IMDSv2 probe
@@ -661,6 +678,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -728,6 +746,51 @@ func NewIMDSv2Client(explicitOptIn bool) (*http.Client, error) {
 		},
 	}, nil
 }
+
+// IMDSv2Get performs a token-authenticated metadata read: PUT a session token,
+// then GET the path with X-aws-ec2-metadata-token. Never call the client
+// directly—a bare GET is an IMDSv1 request and is refused when the instance
+// enforces IMDSv2-only.
+func IMDSv2Get(ctx context.Context, client *http.Client, path string) ([]byte, error) {
+	tokenReq, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://169.254.169.254/latest/api/token", nil)
+	if err != nil {
+		return nil, err
+	}
+	tokenReq.Header.Set("X-aws-ec2-metadata-token-ttl-seconds", "21600")
+	tokenResp, err := client.Do(tokenReq)
+	if err != nil {
+		return nil, fmt.Errorf("IMDSv2 token request failed: %w", err)
+	}
+	defer tokenResp.Body.Close()
+	if tokenResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("IMDSv2 token request returned %s", tokenResp.Status)
+	}
+	token, err := io.ReadAll(io.LimitReader(tokenResp.Body, 1024))
+	if err != nil {
+		return nil, err
+	}
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://169.254.169.254"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	getReq.Header.Set("X-aws-ec2-metadata-token", string(token))
+	resp, err := client.Do(getReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("IMDSv2 GET %s returned %s", path, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 1024*1024 {
+		return nil, errors.New("IMDSv2 response exceeded 1MiB cap")
+	}
+	return body, nil
+}
 ```
 
 And remember: on Linux appliances booting bare metal behind L2-adjacent switches, keep `imds=off` by default so an attacker on the management VLAN can never spoof `169.254.169.254` during `PID 1` initialization.
@@ -792,7 +855,7 @@ table inet imds_egress_guard {
 }
 ```
 
-*(Operational nuance: keep `fe80::/10` carefully scoped when attaching host-wide `output` rules—never drop ICMPv6 Neighbor Solicitation/Router Solicitation (`icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit }`) on host interfaces, or you will break SLAAC and IPv6 NDP! Applying `fe80::/10` TCP/UDP blocking inside `kubepods.slice` or restricting to non-NDP L4 protocols avoids breaking host networking.)*
+*(Operational nuance: keep `fe80::/10` carefully scoped when attaching host-wide `output` rules—never drop ICMPv6 Neighbor Solicitation/Router Solicitation (`icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit }`) on host interfaces, or you will break SLAAC and IPv6 NDP! The `kubepods.slice` rule above drops all protocols to the set, which is safe only because pods do not perform NDP (CNI assigns their addresses statically) and host interfaces are untouched. If a workload does need NDP, restrict that rule with `meta l4proto { tcp, udp }` instead.)*
 
 ### Layer 2: eBPF `BPF_PROG_TYPE_CGROUP_SOCK_ADDR` (`cgroup/connect4`, `connect6`, `sendmsg4`, `sendmsg6`)
 
@@ -800,6 +863,7 @@ To intercept **before a TCP `SYN` or UDP datagram is even allocated**—and extr
 
 ```c
 // ssrf_cgroup_guard.c — Ring-0 cgroup socket-address gate against IMDS & IPv6 smuggling
+#include <stddef.h>
 #include <linux/bpf.h>
 #include <linux/in.h>
 #include <linux/in6.h>
@@ -915,8 +979,11 @@ static __always_inline int check_v6(struct bpf_sock_addr *ctx, __u16 hook)
     /* ::ffff:0:0/96 IPv4-mapped IPv6 */
     else if (w0 == 0U && w1 == 0U && w2 == 0x0000FFFFU)
         blocked = is_blocked_ipv4(w3);
-    /* ::ffff:0:0:0/96 IPv4-translated (SIIT) */
-    else if (w0 == 0U && w1 == 0x0000FFFFU && w2 == 0U)
+    /* ::ffff:0:0:0/96 IPv4-translated (SIIT, RFC 2765 §2.1: 0::ffff:0:a.b.c.d) */
+    else if (w0 == 0U && w1 == 0U && w2 == 0xFFFF0000U)
+        blocked = is_blocked_ipv4(w3);
+    /* ::/96 IPv4-compatible (deprecated, RFC 4291 §2.5.5.1) — exclude :: and ::1 */
+    else if (w0 == 0U && w1 == 0U && w2 == 0U && w3 != 0U && w3 != 0x00000001U)
         blocked = is_blocked_ipv4(w3);
     /* 64:ff9b::/96 NAT64 well-known prefix */
     else if (w0 == 0x0064FF9BU && w1 == 0U && w2 == 0U)
@@ -1004,7 +1071,7 @@ HTTP_PROXY=http://127.0.0.1:8080      # Environment proxy hijack attempt
 | **Split-Horizon Mixed RR** | Client falls back to `10.0.0.5` after public `A` record times out | Validator checked only `addrs[0]` instead of all `A`/`AAAA` records | Fail closed if **any** returned record matches blocked ranges | Return `[93.184.216.34, 127.0.0.1]` and assert dial rejection |
 | **IPv6 Transition Smuggling** | `2001:0:...:5601:5601` or `64:ff9b::a9fe:a9fe` reaches IMDS | Naive CIDR checks skip `6to4`, `NAT64`, `SIIT`, and XOR-inverted `Teredo` | Extract embedded 32-bit IPv4 (XOR `0xffffffff` for Teredo), block `64:ff9b:1::/48` | Unit-test every RFC 4291/2765/6052/8215/3056/4380 vector |
 | **Cloud `IsPrivate()` Blind Spots** | `100.100.100.200`, `168.63.129.16`, `0.1.2.3`, `fd00:ec2::254` allowed | `netip.Addr.IsPrivate()` only covers RFC 1918 + IPv6 ULA; `AllowPrivate` leaks `fd00:ec2::254` | Explicit `alwaysBlockedPrefixes` checked *before* `AllowPrivate` branch | Assert `ValidateAddr(ip, {AllowPrivate: true})` still rejects IMDS |
-| **`HTTP_PROXY` & `302` Pivots** | Outbound call routes to local proxy or follows `302` + leaks `Authorization` | `http.ProxyFromEnvironment` + default redirect follower preserve headers | Set `Proxy: nil`; validate every `Location` in `CheckRedirect`; strip auth cross-origin | Set `t.Setenv("HTTP_PROXY", srv.URL)` + `302 -> 169.254.169.254` |
+| **`HTTP_PROXY` & `302` Pivots** | Outbound call routes to local proxy or follows `302` + leaks `Authorization` | `http.ProxyFromEnvironment` + default follower preserves headers on same-domain/subdomain hops (strips them cross-domain) | Set `Proxy: nil`; validate every `Location` in `CheckRedirect`; strip auth cross-origin | Set `t.Setenv("HTTP_PROXY", srv.URL)` + `302 -> 169.254.169.254` |
 | **Parser & Streaming DoS** | `0177.0.0.1` bypasses regex; 2GB chunked stream triggers OOM kill | Pre-parse string matching; unbounded `io.ReadAll(resp.Body)` | Validate post-`url.Parse()` + `netip.ParseAddr`; wrap body in `io.LimitReader(r, max+1)` | Feed `2*maxBytes` stream and assert early abort |
 | **Early-Boot `PID 1` IMDS Spoofing** | Rogue host on bare-metal L2 VLAN injects root keys via forged `169.254.169.254` | Unconditional `PID 1` cloud-init probe before firewall & hypervisor verification | Load Netlink `nftables` before `IFF_UP`; require boot opt-in + DMI check + `IP_TTL=1` | Boot test on bare-metal DMI fixture asserting zero IMDS syscalls |
 | **Subprocess / Raw-Socket Bypass** | `curl`, `git`, `helm`, or scanners ignore app HTTP client | App transport only governs in-process Go/Node HTTP calls | Host `nftables` `output` + eBPF `cgroup/connect{4,6}` & `sendmsg{4,6}` (`0` = `-EPERM`) | `BPF_PROG_TEST_RUN` + cgroup namespace test expecting `-EPERM` |
