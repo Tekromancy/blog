@@ -43,7 +43,7 @@ Trace what actually happens inside the Linux networking stack and userspace runt
 |  [HARDENED ARCHITECTURE: XDP + src_ip Reuseport + Fast Drain + Bounded DRR]       |
 |    1. XDP Gate     : Drops unlisted CIDRs & enforces per-IP token bucket in Ring 0.|
 |    2. sk_reuseport : Pins 203.0.113.99 to 1 socket (or Quarantine slot) by saddr. |
-|    3. Fast Readers : recvmmsg(MSG_WAITFORONE) drains kernel ring non-blockingly.  |
+|    3. Fast Readers : recvmmsg(MSG_WAITFORONE) returns on first datagram, drains in batches.  |
 |    4. Bounded DRR  : Per-source circular ring (128 pkts / 1 MiB) + drop-newest;   |
 |                      DRR quantum rotates cleanly so quiet peers see 0% loss!      |
 +-----------------------------------------------------------------------------------+
@@ -95,10 +95,10 @@ Shedding `500,000` datagrams per second is cheap in RAM—unless your ingest pat
 
 ## 2. Ring-0 Admission: XDP `BPF_MAP_TYPE_LPM_TRIE` Allowlists & Per-CPU Token Buckets
 
-If an unauthenticated Internet scanner or botnet sends 5 million spoofed UDP datagrams per second at your port, waking up Go goroutines or allocating `sk_buff` structs in `udp_rcv()` already wastes the majority of your CPU budget. Push allowlisting and hard ceiling rate limits down to **XDP (`XDP_DRV` / `XDP_GENERIC`)** right inside the NIC driver RX ring before `sk_buff` allocation ever happens.
+If an unauthenticated Internet scanner or botnet sends 5 million spoofed UDP datagrams per second at your port, waking up Go goroutines or allocating `sk_buff` structs in `udp_rcv()` already wastes the majority of your CPU budget. Push allowlisting and hard ceiling rate limits down to **XDP (`XDP_DRV` / `XDP_GENERIC`)** right inside the NIC driver RX ring before `sk_buff` allocation ever happens (native `XDP_DRV`; `XDP_GENERIC` still allocates an `skb` first, so prefer native mode where the driver supports it).
 
 ![Four-Stage Linux UDP Defense Pipeline: XDP Gate, eBPF Reuseport Stack, Fast Readers, and Bounded DRR Queue](/images/udp-fairness-kernel-xdp-reuseport-pipeline.jpg)
-*Figure 1: Complete four-stage anti-starvation UDP pipeline—Ring-0 XDP LPM allowlists and token buckets drop uninvited floods before `sk_buff` allocation, `sk_reuseport` eBPF isolates heavy hitters by `src_ip`, non-blocking `recvmmsg()` readers track `SO_RXQ_OVFL` and `UDP_GRO`, and a bounded Deficit Round-Robin scheduler guarantees quiet-peer bandwidth.*
+*Figure 1: Complete four-stage anti-starvation UDP pipeline—Ring-0 native-XDP LPM allowlists and token buckets drop uninvited floods before `sk_buff` allocation, `sk_reuseport` eBPF isolates heavy hitters by `src_ip`, batching `recvmmsg()` readers track `SO_RXQ_OVFL` and `UDP_GRO`, and a bounded Deficit Round-Robin scheduler guarantees quiet-peer bandwidth.*
 
 Two verifier and kernel-API traps routinely break production XDP rate limiters:
 1. **`BPF_MAP_TYPE_LPM_TRIE` requires `BPF_F_NO_PREALLOC`**: Omitting `__uint(map_flags, BPF_F_NO_PREALLOC)` causes `bpf(BPF_MAP_CREATE)` to fail immediately with **`-EINVAL`**, because LPM tries allocate trie nodes dynamically per prefix rather than preallocating a flat slab.
@@ -616,7 +616,7 @@ The caps in `DefaultIngestLimits` below mirror a production NetFlow ingest queue
 
 ### Complete, Race-Tested Go Implementation (`drr_ingest_queue.go`)
 
-Every line below is stdlib-only and verified under `go test -race`:
+Every line below is stdlib-only and verified under `go test -race` with the companion `drr_ingest_queue_test.go` below (Go 1.21+ for the `min`/`max` builtins):
 
 ```go
 package ingest
@@ -994,6 +994,141 @@ func (q *DRRFairQueue) Stats() QueueStats {
 		ShedGlobal:      q.shedGlobal.Load(),
 		ShedPerSource:   q.shedPerSource.Load(),
 		ShedCardinality: q.shedCardinality.Load(),
+	}
+}
+```
+
+### Companion Race-Detector Suite (`drr_ingest_queue_test.go`)
+
+The `go test -race ./...` step in §5 is vacuous without a test file — this suite makes it real. It pins the three behaviors the design promises: byte-fair DRR ordering, drop-newest caps, and race-free concurrent drain.
+
+```go
+// drr_ingest_queue_test.go — Companion suite for drr_ingest_queue.go.
+// Run: go test -race -count=1 ./...
+package ingest
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+)
+
+// A 128 B peer must dequeue before a 64 KiB peer: the jumbo exceeds the
+// 4096 B quantum and waits across rounds while the small peer drains.
+func TestDRRFairQueueByteFairness(t *testing.T) {
+	q := NewDRRFairQueue(DefaultIngestLimits())
+	defer q.Close()
+
+	small := make([]byte, 128)
+	big := make([]byte, 64<<10)
+	if !q.CloneAndEnqueue("198.51.100.10", small) {
+		t.Fatal("small peer enqueue shed")
+	}
+	if !q.CloneAndEnqueue("203.0.113.99", big) {
+		t.Fatal("jumbo peer enqueue shed")
+	}
+
+	d, ok := q.Dequeue()
+	if !ok {
+		t.Fatal("queue closed before first dequeue")
+	}
+	if d.SourceKey != "198.51.100.10" {
+		t.Fatalf("expected small peer first, got %s", d.SourceKey)
+	}
+	q.ReleaseDatagram(d)
+
+	d, ok = q.Dequeue()
+	if !ok {
+		t.Fatal("queue closed before jumbo dequeue")
+	}
+	if d.SourceKey != "203.0.113.99" {
+		t.Fatalf("expected jumbo peer second, got %s", d.SourceKey)
+	}
+	if len(d.Data) != 64<<10 {
+		t.Fatalf("expected 64 KiB payload, got %d B", len(d.Data))
+	}
+	q.ReleaseDatagram(d)
+}
+
+// Global datagram cap sheds drop-newest and the queue still drains cleanly.
+func TestDRRFairQueueGlobalCap(t *testing.T) {
+	lim := DefaultIngestLimits()
+	lim.MaxGlobalDatagrams = 4
+	q := NewDRRFairQueue(lim)
+	defer q.Close()
+
+	for i := 0; i < 4; i++ {
+		if !q.CloneAndEnqueue("198.51.100.10", []byte("x")) {
+			t.Fatalf("enqueue %d unexpectedly shed", i)
+		}
+	}
+	if q.CloneAndEnqueue("198.51.100.10", []byte("x")) {
+		t.Fatal("5th datagram should shed at the global cap")
+	}
+	if got := q.Stats(); got.QueuedDatagrams != 4 {
+		t.Fatalf("expected 4 queued, got %d", got.QueuedDatagrams)
+	}
+	for i := 0; i < 4; i++ {
+		d, ok := q.Dequeue()
+		if !ok {
+			t.Fatalf("queue closed with %d datagrams left", 4-i)
+		}
+		q.ReleaseDatagram(d)
+	}
+}
+
+// A third distinct source sheds once the cardinality cap is reached.
+func TestDRRFairQueueCardinalityCap(t *testing.T) {
+	lim := DefaultIngestLimits()
+	lim.MaxDistinctSources = 2
+	q := NewDRRFairQueue(lim)
+	defer q.Close()
+
+	if !q.CloneAndEnqueue("198.51.100.10", []byte("a")) {
+		t.Fatal("first source shed")
+	}
+	if !q.CloneAndEnqueue("198.51.100.11", []byte("b")) {
+		t.Fatal("second source shed")
+	}
+	if q.CloneAndEnqueue("198.51.100.12", []byte("c")) {
+		t.Fatal("third source should shed at the cardinality cap")
+	}
+}
+
+// Concurrent producers + one draining consumer: every admitted datagram
+// arrives exactly once, with no shed under the default caps.
+func TestDRRFairQueueConcurrentDrain(t *testing.T) {
+	q := NewDRRFairQueue(DefaultIngestLimits())
+
+	var wg sync.WaitGroup
+	for p := 0; p < 4; p++ {
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				q.CloneAndEnqueue(fmt.Sprintf("198.51.100.%d", p), []byte("payload"))
+			}
+		}(p)
+	}
+
+	drained := make(chan int, 1)
+	go func() {
+		n := 0
+		for {
+			d, ok := q.Dequeue()
+			if !ok {
+				break
+			}
+			q.ReleaseDatagram(d)
+			n++
+		}
+		drained <- n
+	}()
+
+	wg.Wait()
+	q.Close()
+	if n := <-drained; n != 400 {
+		t.Fatalf("expected 400 datagrams drained, got %d", n)
 	}
 }
 ```
