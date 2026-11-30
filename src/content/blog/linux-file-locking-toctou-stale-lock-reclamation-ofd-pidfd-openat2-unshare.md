@@ -81,7 +81,7 @@ Notice Waiter C and Writer A in the timeline above:
 Replacing `mtime` checks with `kill(pid, 0)` introduces three subtle Linux kernel traps if implemented naively:
 
 1. **`EPERM` Means Alive, Not Dead**: Suppose a root-owned control-plane daemon holds `state.json.lock`, and an unprivileged web UI worker (running as UID `998`) probes `kill(daemon_pid, 0)`. The kernel checks signal permissions and returns **`-1` with `errno = EPERM`**. Code written as `if (kill(pid, 0) !== 0) return DEAD;` immediately breaks root's live lock! Only `ESRCH` indicates no matching task exists.
-2. **Zombie Processes (`state == 'Z'`) Return `0` from `kill(pid, 0)`**: If a process inside a non-reaping parent or container entrypoint crashes or receives `SIGKILL` and enters `TASK_ZOMBIE` (`Z`), its `task_struct` remains in the PID table until `waitpid(2)` reaps it. Empirically verified on Linux `7.2.15`: `os.kill(zombie_pid, 0)` returns `0 (no error)` while `/proc/<pid>/stat` shows state `Z`—whereas `pidfd_open(zombie_pid, 0)` + `poll(POLLIN)` immediately signals exit readiness (`POLLIN`)!
+2. **Zombie Processes (`state == 'Z'`) Return `0` from `kill(pid, 0)`**: If a process inside a non-reaping parent or container entrypoint crashes or receives `SIGKILL` and enters `TASK_ZOMBIE` (`Z`), its `task_struct` remains in the PID table until `waitpid(2)` reaps it. Empirically verified on Linux `7.0.0`: `os.kill(zombie_pid, 0)` returns `0 (no error)` while `/proc/<pid>/stat` shows state `Z`—whereas `pidfd_open(zombie_pid, 0)` + `poll(POLLIN)` immediately signals exit readiness (`POLLIN`)!
 3. **PID Reuse & Container PID Namespaces**: Once a holder crashes and gets reaped, Linux can reassign the same numeric PID (`pid_max` defaults to `32768` on older nodes or `4194304` on 64-bit hosts). Furthermore, if two processes share a host bind mount from *different* `CLONE_NEWPID` namespaces, the integer `pid` written by one container is meaningless or collides inside the other's `/proc`! Always bind liveness checks to **`(pid, proc_starttime_ticks, boot_id)`**—and never mix namespace-local PIDs across PID-namespace boundaries without `NSpid` host translation or kernel `F_OFD_SETLK`.
 
 ### Failure Mode 5: Symlink Planting & Intermediate Directory Swaps
@@ -107,7 +107,7 @@ Picture what happens in a multi-threaded Go, C++, or Node.js service: Thread 1 h
 | **`mtime`-Only `O_EXCL` Lockfile** | **No** (orphaned until TTL) | N/A | **No** (heartbeat starves on sync I/O) | Whole file only | Works over NFSv3/v4 (`O_EXCL` atomic since NFSv3) | Breaks live holders; blind `unlink` deletes newcomer locks |
 | **Hardened Token + `pidfd`/Starttime Lockfile** | **Yes** (next waiter reclaims via PID/inode veto) | N/A | **Yes** (live-PID veto + async heartbeat) | Whole file only | Local host `/proc` needed for PID liveness | Cross-PID-namespace collisions; no atomic `unlink_if_inode` |
 | **`flock(2)` (BSD Lock)** | **Yes** (`__fput` releases on last dup close) | **Yes** (tied to `struct file *` description) | **Yes** | Whole file only | Local kernel VFS only (`flock` emulated locally on NFS until 2.6.12+) | **Unlink-on-unlock split-brain**; `fork` without `O_CLOEXEC` pins lock |
-| **POSIX `fcntl(F_SETLK)`** | **Yes** | **NO (CRITICAL BUG)** — any `close()` drops lock | **Yes** | Yes (`l_start`/`l_len`) | Supported on NFSv4 (`lockd`) | Unrelated `open()+close()` in same process silently unlocks! |
+| **POSIX `fcntl(F_SETLK)`** | **Yes** | **NO (CRITICAL BUG)** — any `close()` drops lock | **Yes** | Yes (`l_start`/`l_len`) | Supported on NFSv4 (in-protocol locking) | Unrelated `open()+close()` in same process silently unlocks! |
 | **Linux `fcntl(F_OFD_SETLK)` (3.15+)** | **Yes** (`locks_remove_file` on last OFD close) | **Yes** (tied to `struct file *` description) | **Yes** | Yes (`l_start`/`l_len`) | Works on local FS & NFSv4; OverlayFS copy-up caveat | Setting `fl.l_pid != 0` fails `EINVAL`; unlink-on-unlock split-brain |
 | **Abstract Unix Socket (`@name`)** | **Yes** (kernel tears down socket on exit) | **Yes** | **Yes** | N/A (binary mutex) | Host/NetNS local only (no filesystem cleanup needed) | Scoped to **Network Namespace (`CLONE_NEWNET`)**! |
 
@@ -195,10 +195,14 @@ int acquire_ofd_sentinel_lock(int dirfd, const char *lock_name, int nonblocking)
 
     // Refuse non-regular sentinel targets (FIFOs, device nodes, sockets)
     struct stat st;
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
-        int err = (errno != 0) ? -errno : -EINVAL;
+    if (fstat(fd, &st) < 0) {
+        int err = -errno;
         close(fd);
         return err;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        return -EINVAL; // never let a stale errno leak into the return value
     }
 
     struct flock fl;
@@ -479,9 +483,9 @@ export async function withHardenedFileLock<T>(
           canBreak = ageMs > 1_500;
         } else {
           const alive = await isHolderAlive(parsed, bootId);
-          const lastBeat = typeof parsed.heartbeatAt === "number" ? parsed.heartbeatAt : lstat.mtimeMs;
-          // LIVE-PID VETO: never break while holder PID is alive (even if mtime > staleMs!)
-          canBreak = !alive && (Date.now() - lastBeat > 0 || ageMs > staleMs);
+          // LIVE-PID VETO: never break while holder PID is alive (even if mtime > staleMs!).
+          // A dead holder's lock needs no TTL wait — break it immediately.
+          canBreak = !alive;
         }
 
         if (canBreak) {
@@ -550,7 +554,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -710,6 +713,7 @@ Pay special attention to four kernel durability rules engineers routinely miss:
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -735,8 +739,14 @@ static int fsync_retry(int fd) {
 }
 
 int atomic_persist_file(int dirfd, const char *target_name, const uint8_t *data, size_t len) {
+    // Random suffix: two threads in one process persisting the same target
+    // must not collide on the O_EXCL temp name.
+    unsigned long long rnd = 0;
+    if (getrandom(&rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
+        rnd = (unsigned long long)getpid() * 2654435761u;
+    }
     char tmp_name[128];
-    snprintf(tmp_name, sizeof(tmp_name), ".%s.tmp.%ld", target_name, (long)getpid());
+    snprintf(tmp_name, sizeof(tmp_name), ".%s.tmp.%ld.%llx", target_name, (long)getpid(), rnd);
 
     struct open_how how;
     memset(&how, 0, sizeof(how));
@@ -793,7 +803,7 @@ Three CI rules prevent false-green silent skips and bogus test assertions:
 
 ### Executable Fault-Injection Harness (`test-lock-and-persist-unshare.sh`)
 
-Below is a compact, self-contained fault-injection suite testing all five invariants inside an unprivileged `unshare -rm` mount namespace (with a clean `ENOSPC` trigger on a 64 KiB `tmpfs` mount):
+Below is a compact, self-contained fault-injection suite testing all five invariants inside an unprivileged `unshare -rm` mount namespace (with a clean `ENOSPC` trigger on a 64 KiB `tmpfs` mount). Save it as `scripts/vfs-sim/test-lock-and-persist-unshare.sh` — the path the CI workflow below invokes:
 
 ```bash
 #!/usr/bin/env bash
@@ -953,9 +963,10 @@ F_OFD_SETLKW = 38
 
 def worker(_n):
     lfd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-    # struct flock on Linux LP64: short l_type, short l_whence, off_t l_start, off_t l_len, pid_t l_pid
-    flock_bytes = struct.pack("@hhqqi", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
-    unlock_bytes = struct.pack("@hhqqi", fcntl.F_UNLCK, os.SEEK_SET, 0, 0, 0)
+    # struct flock on Linux LP64: short l_type, short l_whence, off_t l_start, off_t l_len,
+    # pid_t l_pid, plus 4 trailing pad bytes (sizeof(struct flock) == 32).
+    flock_bytes = struct.pack("@hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+    unlock_bytes = struct.pack("@hhqqi4x", fcntl.F_UNLCK, os.SEEK_SET, 0, 0, 0)
     for i in range(25):
         fcntl.fcntl(lfd, F_OFD_SETLKW, flock_bytes)
         try:
@@ -1044,7 +1055,9 @@ sudo bpftrace -e '
     delete(@wait_start[tid]);
   }
   kprobe:vfs_unlink {
-    $name = str(((struct dentry *)arg1)->d_name.name);
+    // vfs_unlink(idmap, dir, dentry, delegated_inode): dentry is arg2 on
+    // current kernels (pre-idmap kernels had it at arg1).
+    $name = str(((struct dentry *)arg2)->d_name.name);
     if ($name == "desired-state.json.lock") {
       printf("UNLINK %s by pid=%d comm=%s\n", $name, pid, comm);
     }
