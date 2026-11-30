@@ -15,7 +15,7 @@ The root cause is never a single bottleneck. Multi-tenant UDP starvation on Linu
 
 1. **Inline Decode & Shared-FIFO Head-of-Line Starvation**: Calling protocol decoding, GeoIP/DNS enrichment, or storage writes inline on the `recvfrom()`/`recvmmsg()` thread stalls kernel socket draining; moving packets to a naive single shared FIFO channel merely shifts the starvation one hop downstream while the noisy neighbor monopolizes 99% of worker slots.
 2. **Kernel `skb->truesize` Collapse, Global `udp_mem` Pressure, and 4-Tuple Port-Spray**: Linux accounts `SO_RCVBUF` against `skb->truesize` (not wire payload bytes!), slashing effective small-packet buffer capacity by up to **15×**, while default `SO_REUSEPORT` 4-tuple hashing lets a single sender randomizing `src_port` pollute every worker socket simultaneously.
-3. **Byte Amplification, Spoofed-Source Cardinality OOM, and Slice Backing-Array Leaks**: Counting queued datagrams without a byte cap lets 64 KiB UDP jumbos inflate a 1,024-slot queue from `1.5 MiB` to `64 MiB`; tracking unbounded source IPs lets spoofed floods OOM the map; packet-count Round-Robin gives a 64 KiB sender **500×** more worker CPU/decode bandwidth than a 128 B peer; and naive Go slice reslicing (`qs = qs[1:]`) permanently pins old backing arrays in heap memory.
+3. **Byte Amplification, Spoofed-Source Cardinality OOM, and Slice Backing-Array Leaks**: Counting queued datagrams without a byte cap lets 64 KiB UDP jumbos inflate a 1,024-slot queue from `1.5 MiB` to `64 MiB`; tracking unbounded source IPs lets spoofed floods OOM the map; packet-count Round-Robin gives a 64 KiB sender **512×** more worker CPU/decode bandwidth than a 128 B peer; and naive Go slice reslicing (`qs = qs[1:]`) permanently pins old backing arrays in heap memory.
 4. **Secondary Log-Amplification Storms & `SO_RXQ_OVFL` Blind Spots**: Logging every shed packet turns a packet flood into a `journald`/disk DoS; non-atomic `Load()`/`Store()` log throttles race across concurrent readers; and Linux stamps `SO_RXQ_OVFL` ancillary metadata **at enqueue time**, making drops invisible to the packets already waiting in the socket queue.
 
 Hardening UDP ingest on Linux requires collapsing all four failure planes into a coordinated defense pipeline: **Ring-0 XDP CIDR + token-bucket admission**, **source-IP-only `SO_ATTACH_REUSEPORT_EBPF` socket steering with quarantine isolation**, **`recvmmsg(MSG_WAITFORONE)` + `SO_RXQ_OVFL` / `UDP_GRO` readers**, and **bounded, zero-leak per-source Deficit Round-Robin (DRR) queues** proven under `unshare -rn` flood harnesses.
@@ -61,7 +61,7 @@ Empirically measured on Linux `7.2.15` inside an isolated network namespace with
 | **`512 B`** | `65,536 B` | **51 / 500** (`449` dropped) | **~1,285 B** (**2.5×** payload) | **39.8%** (`26,112 B` of actual data) |
 | **`1,024 B`** | `65,536 B` | **28 / 500** (`472` dropped) | **~2,341 B** (**2.3×** payload) | **43.8%** (`28,672 B` of actual data) |
 
-Look closely at the `64 B` row: a tiny-packet flood (small DNS queries, syslog lines, NetFlow/sFlow triggers) consumes **~15× its payload size** in kernel socket memory accounting. Even with a `64 KiB` receive buffer, just **69 tiny packets** arriving during a GC pause or inline decode stall overflow the socket! Worse, Linux also enforces a host-wide 3-tuple page ceiling at `net.ipv4.udp_mem` (`min`, `pressure`, `max` in 4 KiB pages): once global UDP memory enters pressure, **even empty sibling sockets start shedding small allocations**.
+Look closely at the `64 B` row: a tiny-packet flood (small DNS queries, syslog lines, NetFlow/sFlow triggers) consumes **~15× its payload size** in kernel socket memory accounting. Exact admitted counts vary with kernel version and driver allocation geometry — the mechanism (truesize-charged `sk_rmem_alloc` against a doubled `SO_RCVBUF`) is stable across kernels, but re-run the §5 harness on your own kernel before sizing buffers from these numbers. Even with a `64 KiB` receive buffer, just **69 tiny packets** arriving during a GC pause or inline decode stall overflow the socket! Worse, Linux also enforces a host-wide 3-tuple page ceiling at `net.ipv4.udp_mem` (`min`, `pressure`, `max` in 4 KiB pages): once global UDP memory enters pressure, **even empty sibling sockets start shedding small allocations**.
 
 ### Collapse Mechanism 2: 4-Tuple `SO_REUSEPORT` Port-Spray Poisoning
 
@@ -581,8 +581,8 @@ A single datagram cap (`maxDatagrams = 1024`) leaves two dangerous amplification
 
 ### Why Packet-Count Round-Robin Fails Under Mixed Payloads (And How DRR Fixes It)
 
-Simple per-source packet Round-Robin serves **1 datagram per source per turn**. Suppose Peer A sends `128 B` compact metrics while Peer B sends `64 KiB` batched telemetry jumbos that take `500×` longer to parse and flush:
-- Under packet-count Round-Robin, Peer B claims **500× more worker decode bandwidth** per round than Peer A!
+Simple per-source packet Round-Robin serves **1 datagram per source per turn**. Suppose Peer A sends `128 B` compact metrics while Peer B sends `64 KiB` batched telemetry jumbos that take `512×` longer to parse and flush:
+- Under packet-count Round-Robin, Peer B claims **512× more worker decode bandwidth** per round than Peer A!
 - Under **Deficit Round-Robin (DRR, Shreedhar & Varghese)**:
   - Each active source queue maintains an integer `deficit` counter (initialized to `QuantumBytes`, e.g., `4096 B`, when activated at head, or `0` when queued behind head).
   - When the scheduler visits a source, it continues popping head-of-line packets as long as `len(head) <= deficit`, subtracting `len(head)` on each pop.
@@ -611,6 +611,8 @@ When implementing a fair queue in Go (or Rust/C++), avoid these four production 
 2. **`O(N)` `order` Slice Compaction**: Removing a drained source via `append(order[:idx], order[idx+1:]...)` is `O(N)` per empty turn. **Fix**: Maintain an intrusive doubly-linked circular active ring (`prev`/`next` pointers on `*sourceRing`) so activation and deactivation stay strictly **`O(1)`**.
 3. **Buffered-1 `notify` Wakeup Relay & Graceful Drain**: Multiple decode workers block on `select { case <-q.notify: case <-q.closed: }`. Whenever `Dequeue()` removes an item, it must perform a non-blocking `select { case q.notify <- struct{}{}: default: }` wakeup relay so sibling idle workers drain remaining backlog concurrently; and on `Close()`, workers must return `false` **only once `totalCount == 0`** so admitted datagrams never vanish during graceful shutdown.
 4. **Atomic `CompareAndSwap` Shed Logging**: Replace racy `Load()`/`Store()` timestamp checks with `lastShedLogMs.CompareAndSwap(last, nowMs)` so concurrent socket readers never burst duplicate warnings under flood.
+
+The caps in `DefaultIngestLimits` below mirror a production NetFlow ingest queue (1,024 datagrams per listener, 128 per exporter, 256 exporters, 10 s shed-log interval) — but that queue schedules packet-count round-robin with datagram-count caps only: no byte caps, no deficit accounting. The DRR design in this section is the byte-fair evolution of that queue: same caps, plus byte bounds and deficit-weighted service, so a 64 KiB sender cannot claim 512× the decode bandwidth of a 128 B peer.
 
 ### Complete, Race-Tested Go Implementation (`drr_ingest_queue.go`)
 
@@ -1141,7 +1143,7 @@ sudo bpftrace -e '
 | **XDP `LPM_TRIE` `-EINVAL` Failure** | Omitting `BPF_F_NO_PREALLOC` on `BPF_MAP_TYPE_LPM_TRIE` map | `bpf_object__load` fails at startup with `-EINVAL` | Always set `__uint(map_flags, BPF_F_NO_PREALLOC)` on LPM trie maps |
 | **XDP Per-CPU Bucket `N×` Inflation** | Multi-queue RSS spreads same `src_ip` across `N` CPUs | Allowed burst/rate silently scales by CPU core count | Pin UDP RSS to source IP (`ethtool -N ... rx-flow-hash udp4 s`) or divide limit by queues |
 | **Jumbo & Spoofed-IP Memory Explosion** | Queue caps only datagram count or accepts unbounded `sources` map | `1024 x 64 KiB = 64 MiB` spike or OOM on spoofed flood | Enforce **4 orthogonal bounds**: global pkts, global bytes, per-src pkts/bytes, cardinality |
-| **Packet RR 500× Jumbo Asymmetry** | 1-packet-per-turn favors `64 KiB` frames over `128 B` peers | Small healthy peers crawl behind oversized batched exporters | Use **Deficit Round-Robin (DRR)** with byte `QuantumBytes` + idle credit reset |
+| **Packet RR 512× Jumbo Asymmetry** | 1-packet-per-turn favors `64 KiB` frames over `128 B` peers | Small healthy peers crawl behind oversized batched exporters | Use **Deficit Round-Robin (DRR)** with byte `QuantumBytes` + idle credit reset |
 | **Go `qs[1:]` Slice Backing-Array Leak** | Reslicing leaves old backing arrays & `[]byte` payloads pinned | RSS grows monotonically despite steady `QueuedDatagrams` | Fixed circular ring zeroing popped slots (`ring[head] = Datagram{}`) + bounded `sync.Pool` |
 | **Shed Log Storm & `SO_RXQ_OVFL` Blindness** | Unthrottled/racy log warns + expecting `SO_RXQ_OVFL` on queued pkts | `journald` CPU spike; missed `burst-then-idle` drop counts | Gate logs with **`atomic.CompareAndSwap`** + pair `SO_RXQ_OVFL` with `SOCK_DIAG` polling |
 
