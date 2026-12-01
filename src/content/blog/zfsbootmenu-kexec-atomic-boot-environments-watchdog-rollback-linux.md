@@ -13,7 +13,7 @@ Remote bare-metal Linux infrastructure almost never dies because of a single cat
 
 On OpenZFS-backed Linux systems, those bricked reboots almost always trace back to **four colliding failure planes**:
 
-1. **GRUB2 ZFS Feature-Flag Skew & Split-`bpool` Non-Atomicity**: GRUB2's clean-room ZFS parser lags years behind upstream OpenZFS (`zstd`, `edonr`, `draid`, `block_cloning`, `head_errlog`), forcing fragile two-pool `bpool`/`rpool` splits where `/boot` kernels and `/lib/modules` drift out of sync across rollbacks.
+1. **GRUB2 ZFS Feature-Flag Skew & Split-`bpool` Non-Atomicity**: GRUB2's clean-room ZFS parser lags years behind upstream OpenZFS (`large_dnode`, `edonr`, `draid`, `block_cloning`, `allocation_classes` — plus `zstd` on any GRUB 2.12 or older), forcing fragile two-pool `bpool`/`rpool` splits where `/boot` kernels and `/lib/modules` drift out of sync across rollbacks.
 2. **In-Place Rootfs Mutation & Incomplete Stage Verification**: Upgrading packages directly on the live `/` dataset leaves half-written libraries, mismatched `initramfs` hooks, or missing `zfs.ko` kernel modules whenever a power loss or post-install trigger fails mid-flight.
 3. **`canmount=on` Collisions, Dependent-Clone Deadlocks, and Stale `zpool.cache` / Key Handoffs**: Creating two boot environments with `canmount=on` and `mountpoint=/` makes `zfs mount -a` shadow your live root on the next boot; pruning an old BE deadlocks on `zfs clone` origin pointers until `zfs promote` runs; and native encryption (`aes-256-gcm`) plus `zpool.cache` hostid mismatches strand early userspace before `systemd` ever starts.
 4. **Blind Watchdog-Free Reboots & False-Positive Fleet Polls**: Without a Stage-1 pre-`kexec` trial counter paired with a hardware watchdog (`WDIOC_SETTIMEOUT`) and Stage-2 health commit, a kernel panic loops forever; and fleet scripts that merely `sleep 30 && ssh` mistake a pre-shutdown SSH daemon or a rolled-back host for a successful upgrade because they never verified `/proc/sys/kernel/random/boot_id` and the active root dataset.
@@ -29,7 +29,7 @@ Replacing GRUB2 with **ZFSBootMenu (`vmlinuz.efi` Unified Kernel Image)**, **`ke
 
 To understand why **ZFSBootMenu (ZBM)** eliminates an entire class of boot outages, compare what runs at firmware handoff in both designs.
 
-In a traditional GRUB2-on-ZFS setup, GRUB executes in EFI/real-mode using a **reimplemented read-only C driver (`grub-core/fs/zfs/zfs.c`)**. It does not run OpenZFS. Every time upstream OpenZFS enables a modern pool feature—`large_dnode`, `allocation_classes`, `zstd` metadata compression, `draid`, `head_errlog`, or `block_cloning`—GRUB refuses to open the pool (`error: unknown filesystem`). To dodge that limitation, distributions invented the split **`bpool` + `rpool`** workaround:
+In a traditional GRUB2-on-ZFS setup, GRUB executes in EFI/real-mode using a **reimplemented read-only C driver (`grub-core/fs/zfs/zfs.c`)**. It does not run OpenZFS. Every time upstream OpenZFS enables a modern pool feature that GRUB's frozen read list (`spa_feature_names` in `grub-core/fs/zfs/zfs.c`) does not know—`large_dnode`, `allocation_classes`, `draid`, `block_cloning`, or `edonr`—GRUB refuses to open the pool (`error: unknown filesystem`). `zstd` is the version trap inside that list: upstream added `zstd_compress` to GRUB only after the 2.12 release — the 2.12 tag's `spa_feature_names` has no `zstd_compress` entry while current master does — so the GRUB 2.12 builds shipping in Ubuntu 24.04 and Debian trixie still drop a `zstd` pool to `grub rescue>`, while `head_errlog` is already readable by modern GRUB. To dodge that limitation, distributions invented the split **`bpool` + `rpool`** workaround:
 - A tiny `bpool` restricted to `-o compatibility=grub2` holds `/boot/vmlinuz-*` and `/boot/initrd.img-*`.
 - A separate `rpool` holds `/`, `/usr`, `/lib/modules`, and `/var`.
 - **The hidden failure mode**: rolling back `rpool` to an older snapshot without perfectly rolling back the matching `bpool` snapshot boots kernel `6.12.x` from `bpool` against `/lib/modules/6.8.y` in `rpool`. ZFS module loading fails, networking drivers never probe, and the server dies headless.
@@ -130,8 +130,8 @@ zfs create -o canmount=on -o mountpoint=/home      zroot/home
 
 1. **The `canmount=on` Mountpoint Shadowing Catastrophe**:
    Every BE under `zroot/ROOT/*` has `mountpoint=/`. If **more than one** BE has `canmount=on`, when Stage-2 `systemd` runs `zfs-mount.service` (`zfs mount -a`), OpenZFS mounts the *inactive* BE's dataset directly over `/`—or fails the boot unit with `directory '/' is not empty`! Always enforce `canmount=noauto` on every `zroot/ROOT/*` dataset so **only** the Stage-2 initramfs mounts the single BE selected by `bootfs` / `root=zfs:...`.
-2. **Mount-Order Shadowing & `overlay=off` Under `/var/lib`**:
-   Suppose `zroot/ROOT/os-1.1` contains pre-populated placeholder files inside `/var/lib/apt` or `/var/lib/kubelet` from image extraction, and `zroot/var/lib` mounts on top during early boot (`zfs-mount.service`). Without `-o overlay=off` (default on Linux ZFS unless explicitly overridden; verify `zfs get overlay zroot/var/lib`), a non-empty mountpoint either refuses to mount (`filesystem already has files`) or silently hides files written before `zfs-mount.service` started! Always ship OS BE tarballs with **empty** mountpoint directories (`/var/lib`, `/var/log`, `/home`) and order dependent services explicitly `After=zfs-mount.service`.
+2. **Mount-Order Shadowing & `overlay=on` Under `/var/lib`**:
+   Suppose `zroot/ROOT/os-1.1` contains pre-populated placeholder files inside `/var/lib/apt` or `/var/lib/kubelet` from image extraction, and `zroot/var/lib` mounts on top during early boot (`zfs-mount.service`). On Linux, the `overlay` property defaults to **`on`** — mounting over a non-empty directory succeeds and **silently hides** whatever was written into the BE's `/var/lib` before `zfs-mount.service` ran (verify with `zfs get overlay zroot/var/lib`). Only `overlay=off` makes the mount fail loudly instead. Always ship OS BE tarballs with **empty** mountpoint directories (`/var/lib`, `/var/log`, `/home`) and order dependent services explicitly `After=zfs-mount.service`.
 3. **The `zfs clone` Origin Dependency Deadlock (`zfs promote`)**:
    If you create `zroot/ROOT/os-1.1` as a fast copy-on-write clone (`zfs clone zroot/ROOT/os-1.0@pre-1.1 zroot/ROOT/os-1.1`), OpenZFS links `os-1.1` backward to `@pre-1.1`. Three months later, your cleanup timer tries `zfs destroy -r zroot/ROOT/os-1.0`—and fails with `cannot destroy 'zroot/ROOT/os-1.0@pre-1.1': snapshot has dependent clones`!
    - Either stage full independent BEs (`zfs create`) for clean A/B independence, **or** always run **`zfs promote zroot/ROOT/os-1.1`** immediately after committing the new BE so ownership of shared blocks flips onto the active BE before pruning the older dataset.
@@ -150,7 +150,7 @@ Understanding why **`kexec_file_load(2)`** (syscall number `320` on `x86_64`) re
 - **Legacy `kexec_load(2)`** takes raw userspace memory segments (`struct kexec_segment *segments` in `<linux/kexec.h>`): userspace constructs page tables, ELF headers, and binary payloads itself and asks the kernel to jump to an arbitrary physical address. Under **`CONFIG_LOCKDOWN_INTEGRITY`** or UEFI Secure Boot, **`kexec_load(2)` is unconditionally rejected with `-EPERM`** because it trivially executes unsigned Ring-0 payloads!
 - **`kexec_file_load(int kernel_fd, int initrd_fd, unsigned long cmdline_len, const char *cmdline, unsigned long flags)`** pushes image parsing and cryptographic verification **into the running Stage-1 kernel**:
   - The Stage-1 kernel reads the `PE/COFF` bzImage (or `Image` on `arm64`) directly via `kernel_fd`, verifies its **Authenticode / PKCS#7 signature** against `.builtin_trusted_keys`, `.secondary_trusted_keys`, and `.platform` (UEFI MokList/db) when `CONFIG_KEXEC_SIG=y` and `CONFIG_KEXEC_SIG_FORCE=y` are enabled, and rejects tampered target BE kernels before transition.
-  - Notice what `<linux/kexec.h>` exposes for `flags`: `KEXEC_FILE_UNLOAD` (`0x01`), `KEXEC_FILE_ON_CRASH` (`0x02`), `KEXEC_FILE_NO_INITRAMFS` (`0x04`), and `KEXEC_FILE_FORCE_DTB` (`0x20`).
+  - Notice what `<linux/kexec.h>` exposes for `flags`: `KEXEC_FILE_UNLOAD` (`0x01`), `KEXEC_FILE_ON_CRASH` (`0x02`), `KEXEC_FILE_NO_INITRAMFS` (`0x04`), and `KEXEC_FILE_DEBUG` (`0x08`). (There is no `KEXEC_FILE_FORCE_DTB` flag — `force_dtb` is only an internal `bool` in the kernel's `struct kimage`, not a userspace flag.)
 
 ### Three Critical `kexec` Security & Hardware Invariants
 
@@ -159,7 +159,7 @@ Understanding why **`kexec_file_load(2)`** (syscall number `320` on `x86_64`) re
    - If you seal a LUKS/ZFS disk encryption key solely to **PCR 4 + PCR 7**, Stage-1 ZBM unlocks the disk cleanly, passes the key in memory, and locks Stage-2 down—**but** a compromised Stage-2 kernel image inside an unauthenticated root dataset would inherit that unlock unless `CONFIG_KEXEC_SIG_FORCE=y` (or kernel IMA measurement extending PCR 10) enforces signature verification on the Stage-2 kernel before `kexec`!
    - **Rule**: Never enable `kexec` alongside Secure Boot / TPM2 sealing without `CONFIG_KEXEC_SIG_FORCE=y` (and stripping untrusted signing keys from MOK), and extend a dedicated PCR (or cap key disclosure in Stage-1) before `kexec` executes.
 2. **The One-Way Runtime Latch (`kernel.kexec_load_disabled = 1`)**:
-   Once Stage-2 enters the production OS, leaving `kexec_file_load(2)` enabled lets any future root compromise load a signed older vulnerable kernel at runtime and bypass post-boot runtime state. Writing `1` to **`/proc/sys/kernel/kexec_load_disabled`** is a **permanent one-way kernel latch** (`sysctl_writes_strict`): once set to `1`, even `CAP_SYS_BOOT` / real UID `0` **cannot reset it back to `0`** until a cold hardware reset! (If your fleet uses `kdump` crash kernels, note that `kexec_load_disabled=1` blocks loading a crash kernel *after* the latch—so load your `kdump` kernel first inside early boot, then write `1` to `kexec_load_disabled`!).
+   Once Stage-2 enters the production OS, leaving `kexec_file_load(2)` enabled lets any future root compromise load a signed older vulnerable kernel at runtime and bypass post-boot runtime state. Writing `1` to **`/proc/sys/kernel/kexec_load_disabled`** is a **permanent one-way kernel latch**: its sysctl entry uses `proc_dointvec_minmax` with both bounds clamped to `1` (`extra1 = extra2 = SYSCTL_ONE` — the kernel's own comment reads *"only handle a transition from default '0' to '1'"*), so once set to `1`, even `CAP_SYS_BOOT` / real UID `0` **cannot reset it back to `0`** until a cold hardware reset! (If your fleet uses `kdump` crash kernels, note that `kexec_load_disabled=1` blocks loading a crash kernel *after* the latch—so load your `kdump` kernel first inside early boot, then write `1` to `kexec_load_disabled`!).
 3. **Bare-Metal PCIe DMA Quiescence & Watchdog Continuity**:
    Unlike a cold PCIe bus reset, `kexec` relies on every Stage-1 Linux device driver cleanly implementing `.shutdown()` to halt NIC RX rings, NVMe queues, and HBA DMA descriptors before relocating pages. Keep Stage-1 ZBM's `initramfs` **minimal** (storage + basic console/NIC drivers only—no GPU drivers, Wi-Fi blobs, or InfiniBand RDMA modules loaded in Stage-1!), and verify `iommu=pt` / `intel_iommu=on` / `amd_iommu=on` so rogue in-flight DMA cannot scribble across Stage-2 kernel memory.
 
@@ -410,16 +410,20 @@ root_fstype=zfs
 root_source=zroot/ROOT/os-1.1
 ```
 
-Watch the subtle hardware watchdog trap in `arm_watchdog()`: on Linux, drivers advertising `WDIOF_MAGICCLOSE` stop counting *only* when userspace writes `'V'` prior to `close(fd)`; drivers without `WDIOF_NOWAYOUT` that lack `WDIOF_MAGICCLOSE` stop on *any* `close(fd)`. When arming a hardware watchdog (`iTCO_wdt`, `sp5100_tco`, `ipmi_watchdog`) inside Stage-1 or early Stage-2, either set `nowayout=1` module parameter or keep a tiny daemon pinging `WDIOC_KEEPALIVE` until the health gate commits—so an early crash guarantees a cold reboot back into ZFSBootMenu!
+Watch the subtle hardware watchdog trap in `arm_watchdog()`: on Linux, drivers advertising `WDIOF_MAGICCLOSE` stop counting *only* when userspace writes `'V'` prior to `close(fd)`; drivers loaded without the `nowayout=1` module parameter that lack `WDIOF_MAGICCLOSE` stop on *any* `close(fd)` — and there is no `WDIOF_NOWAYOUT` flag in `<linux/watchdog.h>` at all, `nowayout` is purely a watchdog-core module parameter. When arming a hardware watchdog (`iTCO_wdt`, `sp5100_tco`, `ipmi_watchdog`) inside Stage-1 or early Stage-2, either set `nowayout=1` module parameter or keep a tiny daemon pinging `WDIOC_KEEPALIVE` until the health gate commits—so an early crash guarantees a cold reboot back into ZFSBootMenu!
 
 ---
 
 ## 4. Autonomous Zero-IPMI Boot-Watchdog Rollback (`setup.d` Hook, Atomic BE Staging, and Stage-2 Health Commit)
 
-ZFSBootMenu executes user hook scripts embedded inside its Stage-1 initramfs at three clean lifecycle phases configured in `/etc/zfsbootmenu/config.yaml`:
+ZFSBootMenu executes user hook scripts embedded inside its Stage-1 initramfs at five clean lifecycle phases — all five installed from the hook root (`/etc/zfsbootmenu/hooks/<stage>.d`) when `generate-zbm` builds the image; `config.yaml` controls image generation, not hook wiring:
 - `early-setup.d`: runs before pool import (branding, kernel module params, network setup).
 - `setup.d`: runs **after** pool discovery (`zpool import -N -o readonly=on`) and **before** ZBM chooses the default BE and invokes `kexec`.
+- `load-key.d`: runs before ZBM attempts to unlock encrypted datasets (key loading, TPM2/Dropbear unlock).
+- `boot-sel.d`: runs after a boot environment is selected, before its kernel is loaded via `kexec` (per-BE final arbitration).
 - `teardown.d`: runs immediately before `kexec` transfers control to Stage-2.
+
+> **Trap — the man page lies about the countdown.** The `zfsbootmenu(7)` man page (v2.2.2 and v3.1.0) warns that setup hooks "will not be run if the countdown timer expires (or was set to zero) and the default boot environment is automatically selected." Read against the 3.1.0 source, that sentence is stale: `zfsbootmenu/bin/zfsbootmenu` runs the setup hooks unconditionally at line 76, *before* the menu loop and its countdown (`draw_be`) ever start — so on a headless host with `zbm.timeout=5`, the rollback hook below runs on every boot, countdown expiry included. Trust the code here, not the docs; on an older ZBM, verify the hook order in your own image before relying on it.
 
 Embedding an autonomous rollback state machine inside **`/etc/zfsbootmenu/hooks/setup.d/20-boot-watchdog-rollback.sh`** gives you zero-IPMI self-healing for *both* kernel panics and broken userspace services:
 
@@ -458,7 +462,7 @@ Notice the **critical zero-write steady-state invariant**: in ZFSBootMenu, pools
 
 ### 4.1 ZFSBootMenu `config.yaml` & `setup.d` Pre-`kexec` Rollback Hook
 
-Configure `/etc/zfsbootmenu/config.yaml` so `generate-zbm` bakes the hook cleanly into `/boot/efi/EFI/ZBM/vmlinuz.efi` and keeps host pools read-only by default:
+Configure `/etc/zfsbootmenu/config.yaml` so `generate-zbm` builds the UKI at `/boot/efi/EFI/ZBM/vmlinuz.efi` (ZBM itself keeps host pools read-only by default — see the zero-write fast path below):
 
 ```yaml
 # /etc/zfsbootmenu/config.yaml
@@ -466,10 +470,6 @@ Global:
   ManageImages: true
   BootMountPoint: /boot/efi
   DracutConfDir: /etc/zfsbootmenu/dracut.conf.d
-  InitCPIOConfig: /etc/zfsbootmenu/mkinitcpio.conf
-  PreHooksDir: /etc/zfsbootmenu/hooks/early-setup.d
-  HooksDir: /etc/zfsbootmenu/hooks/setup.d
-  TeardownHooksDir: /etc/zfsbootmenu/hooks/teardown.d
 Components:
   Enabled: false
 EFI:
@@ -479,6 +479,8 @@ EFI:
 Kernel:
   CommandLine: ro quiet loglevel=4 zbm.timeout=5
 ```
+
+Hook wiring lives outside this file: `generate-zbm` installs every executable under the hook root `/etc/zfsbootmenu/hooks/{early-setup,setup,load-key,boot-sel,teardown}.d` into the image automatically. There is no `HooksDir` or `TeardownHooksDir` key in current `generate-zbm` — an unknown key is silently ignored — and `Global.PreHooksDir` is a *generate-time* hook directory (scripts `generate-zbm` itself executes after mounting the ESP), not the `early-setup.d` boot-hook directory, so never point it at your boot hooks or they will execute on the build host during image generation. (mkinitcpio users instead set `Global.InitCPIO: true` plus `InitCPIOConfig`; the dracut `DracutConfDir` above is ignored in that mode.)
 
 And the production `setup.d` hook itself (validated by `bash -n` and exercised across clean boot, trial attempts `1..2`, and autonomous rollback on attempt `3` under mocked `zpool`/`zfs` state transitions):
 
@@ -1254,7 +1256,7 @@ journalctl -u be-health-commit.service -b --no-pager
 
 | Failure Mode | Root Mechanism | Kernel / ZFS Symptom | Production Remediation |
 | :--- | :--- | :--- | :--- |
-| **GRUB2 `unknown filesystem` Lockout** | Pool upgraded with `zstd`/`draid`/`block_cloning` unsupported by GRUB2 | Host drops to `grub rescue>` after `zpool upgrade` | Replace GRUB2 + split `bpool` with **ZFSBootMenu UKI** running upstream `zfs.ko` |
+| **GRUB2 `unknown filesystem` Lockout** | Pool upgraded with `large_dnode`/`draid`/`block_cloning` — or `zstd` on GRUB 2.12 and older — unsupported by GRUB2 | Host drops to `grub rescue>` after `zpool upgrade` | Replace GRUB2 + split `bpool` with **ZFSBootMenu UKI** running upstream `zfs.ko` |
 | **Split-`bpool` Kernel/Module Skew** | `rpool` rolled back without matching `bpool` kernel snapshot | Kernel boots without matching `/lib/modules/<kver>` ZFS/NIC drivers | Unify `/boot` inside `zroot/ROOT/<be>` and validate `vmlinuz` + `initramfs` + `/lib/modules` at stage time |
 | **Shadowed `/` Mount Collision** | Multiple `zroot/ROOT/*` datasets set to `canmount=on` | `zfs mount -a` overwrites `/` or fails `zfs-mount.service` | Enforce **`canmount=noauto,mountpoint=/`** on all BE datasets; `canmount=off` on `zroot/ROOT` |
 | **Stateful Data Rewind on Rollback** | `/var/lib` or `/var/log` kept inside root BE instead of child datasets | Rolling back OS rewinds etcd/DB/TLS certs or deletes boot logs | Isolate `zroot/var/lib`, `zroot/var/log`, `zroot/home` as independent persistent datasets |
