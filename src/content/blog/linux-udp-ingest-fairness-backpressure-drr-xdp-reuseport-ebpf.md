@@ -6,7 +6,7 @@ updatedDate: "2026-11-30"
 heroImage: "52.jpg"
 tags: ["linux", "networking", "ebpf", "xdp", "go", "c", "concurrency", "security"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Almost every high-throughput UDP ingest daemon on Linux—whether a NetFlow/IPFIX telemetry collector, an OTLP/syslog receiver, a QUIC/WireGuard concentrator, or an edge DNS forwarder—learns the same painful lesson the first time a single peer misbehaves. You tune `net.core.rmem_max`, enable `SO_REUSEPORT`, spin up one reader goroutine or thread per CPU core, and assume kernel socket buffers will absorb bursts cleanly. Then one noisy neighbor starts emitting a template-heavy flood or random-port burst, and **healthy peers across the fleet begin losing 100% of their datagrams silently**.

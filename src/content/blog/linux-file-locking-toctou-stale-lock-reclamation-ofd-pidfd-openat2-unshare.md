@@ -6,7 +6,7 @@ updatedDate: "2026-11-29"
 heroImage: "51.jpg"
 tags: ["linux", "kernel", "vfs", "security", "concurrency", "c", "go", "namespaces"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Control-plane state corruption rarely begins with a kernel panic. It usually starts in a quiet corner of `/var/lib` where two cooperating Linux processes—say, a privileged Go/C daemon and a Node.js or Python management server—serialize writes to a shared `desired-state.json` file using an `mtime`-only `state.json.lock` sentinel. Under light load, `open("state.json.lock", O_CREAT | O_EXCL)` looks bulletproof. Then one afternoon a slow storage flush stalls the lock holder just past the stale-lock threshold, a waiting process stats the lockfile's `mtime`, breaks the lock in 60 milliseconds while the original holder is **still alive and writing**, and six weeks of invisible torn JSON and lost updates quietly accumulate.

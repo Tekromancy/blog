@@ -6,7 +6,7 @@ updatedDate: "2026-12-01"
 heroImage: "53.jpg"
 tags: ["linux", "zfs", "kernel", "kexec", "bootloader", "reliability", "c", "go"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Remote bare-metal Linux infrastructure almost never dies because of a single catastrophic bug. It dies silently at the exact boundary between an old root filesystem and a new kernel: an operator runs `apt upgrade` or swaps a root image, triggers `systemctl reboot`, watches SSH disappear—and then realizes the host dropped into an `initramfs>` rescue shell or a `grub rescue>` prompt three states away without reachable out-of-band IPMI/iDRAC.

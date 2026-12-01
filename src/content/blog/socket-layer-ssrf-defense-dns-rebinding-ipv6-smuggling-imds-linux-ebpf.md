@@ -6,7 +6,7 @@ updatedDate: "2026-11-28"
 heroImage: "50.jpg"
 tags: ["linux", "security", "networking", "ebpf", "nftables", "go"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Almost every SSRF defense begins life as a string check on a URL—and fails quietly the first time a real attacker or misconfigured webhook reaches `connect(2)`. Checking that `url.Hostname()` is not `"localhost"` or `"169.254.169.254"`, or calling `net.LookupIP()` / `dns.lookup()` *before* handing the original URL to `http.Client.Do()` or `fetch()`, creates an architectural illusion of safety while leaving four distinct bypass planes wide open:
