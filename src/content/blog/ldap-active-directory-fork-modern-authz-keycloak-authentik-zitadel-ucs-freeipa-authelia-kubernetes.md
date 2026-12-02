@@ -1,6 +1,6 @@
 ---
 title: "From X.500 & Active Directory's LDAP Fork to Modern AuthZ Chains: Evaluating Keycloak, Authentik, Zitadel, Univention UCS, FreeIPA, Authelia, Kanidm, and Kubernetes RBAC/CEL/ReBAC"
-description: "How Microsoft embraced-and-extended LDAPv3 into Active Directory's Kerberos PAC monolith, where LDAP actually belongs in a 2026 zero-trust AuthZ chain, a giant architectural matrix separating Keycloak, Authentik, Zitadel, Univention UCS, FreeIPA, Authelia, Kanidm, Dex, Pinniped, Ory, and OpenFGA/OPA, and deep Kubernetes integration with v1.34+ AuthenticationConfiguration and AuthorizationConfiguration CEL."
+description: "How Microsoft embraced-and-extended LDAPv3 into Active Directory's Kerberos PAC monolith, where LDAP actually belongs in a 2026 zero-trust AuthZ chain, a giant architectural matrix separating Keycloak, Authentik, Zitadel, Univention UCS, FreeIPA, Authelia, Kanidm, Dex, Pinniped, Ory, and OpenFGA/OPA, and deep Kubernetes integration with v1.34+ AuthenticationConfiguration and v1.32+ AuthorizationConfiguration CEL."
 pubDate: "2026-12-02"
 updatedDate: "2026-12-02"
 heroImage: "55.jpg"
@@ -78,7 +78,7 @@ What Microsoft *did* fork was the **architectural contract of LDAP**. Classic IE
 4. **Silent `MaxPageSize = 1000` Truncation**:
    Active Directory caps unpaged `ldapsearch` responses at **1,000 entries** by default (`LDAP_ADMIN_LIMIT_EXCEEDED` or truncated result sets unless the client implements **RFC 2696 Simple Paged Results Control**). Countless naive IdP sync scripts silently dropped users #1001+ for years until paged queries became mandatory.
 5. **Global Catalog (`3268`) Partial Attribute Omission**:
-   In multi-domain AD forests, querying port `389` returns referrals across domains that naive clients fail to chase, while querying the Global Catalog (`3268`) searches the whole forest—*but strips attributes not marked `isMemberOfPartialAttributeSet`*, famously dropping RFC 2307 POSIX `uidNumber`, `gidNumber`, `loginShell`, and `sshPublicKey` unless explicitly replicated into the GC schema.
+   In multi-domain AD forests, querying port `389` returns referrals across domains that naive clients fail to chase, while querying the Global Catalog (`3268`) searches the whole forest—*but strips attributes not marked `isMemberOfPartialAttributeSet`*, famously dropping RFC 2307 POSIX `uidNumber`, `gidNumber`, and `loginShell`—plus `sshPublicKey` from the OpenSSH LDAP schema—unless explicitly replicated into the GC schema.
 6. **ANR (`Ambiguous Name Resolution`) & Non-Standard Controls**:
    Filters like `(anr=jcox)` expand internally across display name, surname, `sAMAccountName`, and mail—convenient for Outlook address books, disastrously non-portable when migrating to standard LDAP servers.
 
@@ -155,7 +155,7 @@ Now let's dissect every system you named—**Keycloak**, **Authentik**, **Zitade
 - **What It Excels At**:
   - Unmatched protocol breadth: certified **OIDC / OAuth 2.0**, **SAML 2.0**, **OAuth 2.0 Token Exchange**, **FAPI / mTLS client auth**, **Kerberos/SPNEGO**, and rich bidirectional **LDAP/AD User Federation** (write-back, password sync, Kerberos principal linking).
   - **Keycloak Authorization Services (UMA 2.0)**: Unlike most IdPs, Keycloak embeds an actual **PDP** supporting resource servers, scopes, policies (RBAC, JS/time/client/regex/group rules), and **RPT (Requesting Party Token)** evaluation via `/token` (`uma-ticket`).
-  - **Keycloak Organizations** (added cleanly in recent v25/v26+ cycles) gives B2B multi-tenant realm management without spawning hundreds of expensive separate realms.
+  - **Keycloak Organizations** (previewed in v25, fully supported from v26) gives B2B multi-tenant realm management without spawning hundreds of expensive separate realms.
 - **Trade-offs & Footguns**: Heavy JVM footprint compared to Go/Rust peers, historically tricky Infinispan split-brain tuning across multi-AZ Kubernetes (improved greatly in persistent-session / non-distributed-cache modes), complex UI/themes (`Keycloakify` helps), and no virtual LDAP *server* to expose users to legacy appliances.
 
 ### 3.2 Authentik (The Flow-Driven Python/Go Swiss-Army Knife)
@@ -227,7 +227,7 @@ Use this matrix to separate directories, IdP brokers, reverse-proxy gateways, an
 
 | Platform | Primary Layer / Role | Runtime & Typical RAM | Storage Backend | Inbound LDAP/AD Auth? | Exposes Outbound LDAP Server? | Kerberos / POSIX (`NSS/PAM`) / Win AD Join? | OIDC / SAML / SCIM Support | Native AuthZ Model | WebAuthn / Passkeys & MFA | License | Kubernetes Fit |
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
-| **Keycloak** | Enterprise IdP + Federation Broker + UMA PDP | Java (Quarkus) / `512M–1.5G+` | PostgreSQL (+ Infinispan cache) | **Yes** (Full sync, write-back, Krb) | **No** | Kerberos/SPNEGO browser auth; no POSIX/Win join | **OIDC + SAML 2.0** (No native SCIM server; community plugins) | RBAC, Organizations, **UMA 2.0 Policy PDP** | **Full** (FIDO2, TOTP, Step-up) | Apache-2.0 | **High** (Official Operator, HA, heavy RAM) |
+| **Keycloak** | Enterprise IdP + Federation Broker + UMA PDP | Java (Quarkus) / `512M–1.5G+` | PostgreSQL (+ Infinispan cache) | **Yes** (Full sync, write-back, Krb) | **No** | Kerberos/SPNEGO browser auth; no POSIX/Win join | **OIDC + SAML 2.0 + SCIM 2.0** (native SCIM preview in 26.7, supported from 26.8) | RBAC, Organizations, **UMA 2.0 Policy PDP** | **Full** (FIDO2, TOTP, Step-up) | Apache-2.0 | **High** (Official Operator, HA, heavy RAM) |
 | **Authentik** | Flow-Based IdP + Multi-Protocol Outposts | Python/Django + Go Outposts / `450M–900M` | **PostgreSQL only** (Redis removed in 2025.10) | **Yes** (AD/LDAP sync & auth) | **Yes** (Go LDAP Outpost) | RADIUS outpost (`EAP-TLS` Ent); no native POSIX/KDC | **OIDC + SAML + SCIM 2.0** | Flows/Stages + Python Expression Policies + Proxy ACLs | **Full** (WebAuthn, TOTP, Duo) | **MIT core** + paid `enterprise/` | **Very High** (Auto-reconciles K8s Outposts) |
 | **Zitadel** | Cloud-Native Event-Sourced Multi-Tenant IdP | Go binary / `100M–250M` | **PostgreSQL 14–18** (CockroachDB dropped in v3) | **Yes** (Upstream LDAP login IDP) | **No** | None | **OIDC + SAML** (Actions/APIs for sync; gRPC-first) | Multi-tenant Orgs, Projects, Role Grants, Wasm/HTTP Actions | **Full** (Passkeys/FIDO2, TOTP) | **AGPL-3.0** core | **Very High** (Stateless Go pods + PG) |
 | **Univention UCS 5.2 (+ Nubus)** | Full AD-Compatible Enterprise Suite + Portal | Debian 12: Samba 4 + OpenLDAP + **Keycloak** / `2G–4G+` | Samba LDB + OpenLDAP + PG | **Yes** (AD Trusts / Sync) | **Yes** (Full AD LDAP + OpenLDAP) | **Full Win AD DC (`Samba 4`), Kerberos, GPO, SMB, POSIX** | **OIDC + SAML** (via Keycloak in 5.2; Nubus UDM API) | AD ACLs + UDM Roles + Keycloak | **Full** (via Keycloak) | GPL/AGPL + Commercial Support | **Medium/High** (UCS on VMs; **Nubus** built for K8s) |
