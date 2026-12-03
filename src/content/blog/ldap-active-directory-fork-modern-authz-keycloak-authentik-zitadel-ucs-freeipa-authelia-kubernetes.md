@@ -80,7 +80,7 @@ What Microsoft *did* fork was the **architectural contract of LDAP**. Classic IE
 5. **Global Catalog (`3268`) Partial Attribute Omission**:
    In multi-domain AD forests, querying port `389` returns referrals across domains that naive clients fail to chase, while querying the Global Catalog (`3268`) searches the whole forest—*but strips attributes not marked `isMemberOfPartialAttributeSet`*, famously dropping RFC 2307 POSIX `uidNumber`, `gidNumber`, and `loginShell`—plus `sshPublicKey` from the OpenSSH LDAP schema—unless explicitly replicated into the GC schema.
 6. **ANR (`Ambiguous Name Resolution`) & Non-Standard Controls**:
-   Filters like `(anr=jcox)` expand internally across display name, surname, `sAMAccountName`, and mail—convenient for Outlook address books, disastrously non-portable when migrating to standard LDAP servers.
+   Filters like `(anr=asmith)` expand internally across display name, surname, `sAMAccountName`, and mail—convenient for Outlook address books, disastrously non-portable when migrating to standard LDAP servers.
 
 ![Legacy LDAP and Active Directory Monolith vs Modern 4-Plane Zero-Trust AuthZ Chain](/images/authz-ldap-ad-to-modern-chain.jpg)
 *Figure 1: Contrasting the monolithic Active Directory pattern (direct app LDAP binds + `MS-PAC` token bloat) against a decoupled 4-plane zero-trust AuthZ chain separating directory storage, OIDC/passkey authentication, PEP claim projection, and dedicated policy evaluation.*
@@ -153,7 +153,7 @@ Now let's dissect every system you named—**Keycloak**, **Authentik**, **Zitade
 ### 3.1 Keycloak (The Java/Quarkus Enterprise Federation Titan)
 - **Runtime & Storage**: Java on **Quarkus** (shifted off legacy WildFly in Keycloak 17+), backed by **PostgreSQL** (or MySQL/MariaDB/Oracle) with **Infinispan** for session caching/cluster state. Expect **`~512 MB–1.5 GB+` RAM** per pod under production load.
 - **What It Excels At**:
-  - Unmatched protocol breadth: certified **OIDC / OAuth 2.0**, **SAML 2.0**, **OAuth 2.0 Token Exchange**, **FAPI / mTLS client auth**, **Kerberos/SPNEGO**, and rich bidirectional **LDAP/AD User Federation** (write-back, password sync, Kerberos principal linking).
+  - Unmatched protocol breadth: certified **OIDC / OAuth 2.0**, **SAML 2.0**, **OAuth 2.0 Token Exchange**, **FAPI / mTLS client auth**, **Kerberos/SPNEGO**, native inbound **SCIM 2.0** (preview in 26.7, supported from 26.8, users + groups per realm), and rich bidirectional **LDAP/AD User Federation** (write-back, password sync, Kerberos principal linking).
   - **Keycloak Authorization Services (UMA 2.0)**: Unlike most IdPs, Keycloak embeds an actual **PDP** supporting resource servers, scopes, policies (RBAC, JS/time/client/regex/group rules), and **RPT (Requesting Party Token)** evaluation via `/token` (`uma-ticket`).
   - **Keycloak Organizations** (previewed in v25, fully supported from v26) gives B2B multi-tenant realm management without spawning hundreds of expensive separate realms.
 - **Trade-offs & Footguns**: Heavy JVM footprint compared to Go/Rust peers, historically tricky Infinispan split-brain tuning across multi-AZ Kubernetes (improved greatly in persistent-session / non-distributed-cache modes), complex UI/themes (`Keycloakify` helps), and no virtual LDAP *server* to expose users to legacy appliances.
@@ -171,7 +171,7 @@ Now let's dissect every system you named—**Keycloak**, **Authentik**, **Zitade
 - **What It Excels At**:
   - **Event Sourcing / CQRS Architecture**: Every identity mutation, role grant, organization creation, and login event is appended as an immutable cryptographic audit event—a dream for SOC 2 / ISO 27001 / regulated B2B SaaS auditability and point-in-time state reconstruction.
   - **True Multi-Tenancy Out of the Box**: First-class hierarchy of **Instances -> Organizations -> Projects -> Roles -> Authorizations (Grants)**, letting B2B customers self-administer their own IdPs, branding, and custom domains via **gRPC / REST APIs** without stepping on sibling tenants.
-  - **Actions (HTTP Webhooks / TypeScript-Wasm)**: Mutate JWT claims or block logins mid-flow cleanly without restarting Java runtimes.
+  - **Actions (in-process JavaScript via goja / HTTP-webhook Actions V2)**: Mutate JWT claims or block logins mid-flow cleanly without restarting Java runtimes.
   - **License**: **AGPL-3.0** core (login UI & SDKs under MIT/Apache-2.0).
 - **Trade-offs & Footguns**: Can consume **upstream LDAP/AD** as an external login provider, **but does NOT run a virtual LDAP server** or RADIUS server or Linux POSIX `nsswitch` daemon—and has no reverse-proxy forward-auth mode. Built for modern OIDC/SAML/API apps, not legacy switches or Linux PAM.
 
@@ -229,9 +229,9 @@ Use this matrix to separate directories, IdP brokers, reverse-proxy gateways, an
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | **Keycloak** | Enterprise IdP + Federation Broker + UMA PDP | Java (Quarkus) / `512M–1.5G+` | PostgreSQL (+ Infinispan cache) | **Yes** (Full sync, write-back, Krb) | **No** | Kerberos/SPNEGO browser auth; no POSIX/Win join | **OIDC + SAML 2.0 + SCIM 2.0** (native SCIM preview in 26.7, supported from 26.8) | RBAC, Organizations, **UMA 2.0 Policy PDP** | **Full** (FIDO2, TOTP, Step-up) | Apache-2.0 | **High** (Official Operator, HA, heavy RAM) |
 | **Authentik** | Flow-Based IdP + Multi-Protocol Outposts | Python/Django + Go Outposts / `450M–900M` | **PostgreSQL only** (Redis removed in 2025.10) | **Yes** (AD/LDAP sync & auth) | **Yes** (Go LDAP Outpost) | RADIUS outpost (`EAP-TLS` Ent); no native POSIX/KDC | **OIDC + SAML + SCIM 2.0** | Flows/Stages + Python Expression Policies + Proxy ACLs | **Full** (WebAuthn, TOTP, Duo) | **MIT core** + paid `enterprise/` | **Very High** (Auto-reconciles K8s Outposts) |
-| **Zitadel** | Cloud-Native Event-Sourced Multi-Tenant IdP | Go binary / `100M–250M` | **PostgreSQL 14–18** (CockroachDB dropped in v3) | **Yes** (Upstream LDAP login IDP) | **No** | None | **OIDC + SAML** (Actions/APIs for sync; gRPC-first) | Multi-tenant Orgs, Projects, Role Grants, Wasm/HTTP Actions | **Full** (Passkeys/FIDO2, TOTP) | **AGPL-3.0** core | **Very High** (Stateless Go pods + PG) |
+| **Zitadel** | Cloud-Native Event-Sourced Multi-Tenant IdP | Go binary / `100M–250M` | **PostgreSQL 14–18** (CockroachDB dropped in v3) | **Yes** (Upstream LDAP login IDP) | **No** | None | **OIDC + SAML** (Actions/APIs for sync; gRPC-first) | Multi-tenant Orgs, Projects, Role Grants, JS (goja) / HTTP-webhook Actions V2 | **Full** (Passkeys/FIDO2, TOTP) | **AGPL-3.0** core | **Very High** (Stateless Go pods + PG) |
 | **Univention UCS 5.2 (+ Nubus)** | Full AD-Compatible Enterprise Suite + Portal | Debian 12: Samba 4 + OpenLDAP + **Keycloak** / `2G–4G+` | Samba LDB + OpenLDAP + PG | **Yes** (AD Trusts / Sync) | **Yes** (Full AD LDAP + OpenLDAP) | **Full Win AD DC (`Samba 4`), Kerberos, GPO, SMB, POSIX** | **OIDC + SAML** (via Keycloak in 5.2; Nubus UDM API) | AD ACLs + UDM Roles + Keycloak | **Full** (via Keycloak) | GPL/AGPL + Commercial Support | **Medium/High** (UCS on VMs; **Nubus** built for K8s) |
-| **FreeIPA (Red Hat IdM)** | Linux Infrastructure Directory, PKI & Kerberos | C/Python (`389ds` + MIT Krb + Dogtag + BIND) / `1.5G–3G` | 389ds (LMDB/BDB) multi-master | **Cross-Realm AD Trusts** | **Yes** (Full 389ds LDAPv3) | **Gold-standard POSIX `SSSD`, `sudo`, HBAC, SSH keys, Krb, CA** | External IdP auth (`ipa-idp`); pair w/ Keycloak for SSO | **Host HBAC, `sudo`, SELinux user maps** | Smartcards, OTP, external IdP FIDO2 | GPLv3+ | **Poor inside pods** (Run on VMs; pair w/ Keycloak/Dex for K8s) |
+| **FreeIPA (Red Hat IdM)** | Linux Infrastructure Directory, PKI & Kerberos | C/Python (`389ds` + MIT Krb + Dogtag + BIND) / `1.5G–3G` | 389ds (LMDB) multi-master | **Cross-Realm AD Trusts** | **Yes** (Full 389ds LDAPv3) | **Gold-standard POSIX `SSSD`, `sudo`, HBAC, SSH keys, Krb, CA** | External IdP auth (`ipa-idp`); pair w/ Keycloak for SSO | **Host HBAC, `sudo`, SELinux user maps** | Smartcards, OTP, external IdP FIDO2 | GPLv3+ | **Poor inside pods** (Run on VMs; pair w/ Keycloak/Dex for K8s) |
 | **Authelia** | Lightweight Forward-Auth PEP + OIDC IdP | Go binary / `30M–60M` | SQLite / PostgreSQL (+ opt Redis) | **Yes** (Primary auth backend: AD/LDAP/LLDAP) | **No** | None | **Certified OIDC 1.0** (No SAML, No SCIM) | Edge HTTP ACLs (domain, path, method, CIDR, subject, 1FA/2FA) | **Full** (WebAuthn/Passkeys, TOTP, Duo) | Apache-2.0 | **Excellent** (Ingress/Gateway API `ext_authz` champ) |
 | **Kanidm** | Modern Unified IdP + POSIX + RADIUS + LDAPS | Rust binary / `50M–120M` | Embedded ACID SQLite | SCIM import (designed as primary SoT) | **Yes** (Read-only LDAPS gateway) | **`kanidm-unixd` NSS/PAM, TPM offline auth, SSH keys, RADIUS** | **OIDC/OAuth2 + SCIM import** (No SAML) | Role/Group OIDC scopes + UNIX POSIX + RADIUS policies | **Passkey/WebAuthn-first** (Attested FIDO2) | MPL-2.0 | **High** (Tiny Rust pod + SSH/Linux fleet unity) |
 | **Dex** | Stateless Kubernetes OIDC Federation Broker | Go binary / `30M–80M` | Kubernetes CRDs / SQLite / PG | **Yes** (Upstream LDAP/AD connector) | **No** | None | **OIDC output** <- SAML/OIDC/GitHub/LDAP upstream | Pass-through group mapping only | Delegated to upstream IdPs | Apache-2.0 | **Classic K8s shim** (Fewer reasons to deploy post-K8s 1.34) |
@@ -303,7 +303,7 @@ jwt:
 
 Look closely at the **CEL security guard** in `claimMappings.groups` and `userValidationRules`: if an upstream Active Directory group happens to be named `system:masters` (or a compromised OIDC connector injects it), stripping `system:` and rejecting `system:masters` inside `kube-apiserver` prevents silent privilege escalation to cluster-admin!
 
-### 5.2 Control Plane AuthZ: `AuthorizationConfiguration` (`Node -> RBAC -> CEL Webhook`)
+### 5.2 Control Plane AuthZ: `AuthorizationConfiguration` (`apiserver.config.k8s.io/v1`, GA in v1.32; `Node -> RBAC -> CEL Webhook`)
 
 Every authenticated principal now enters the **Authorization chain** (`--authorization-config=/etc/kubernetes/authz-config.yaml`). Historically, adding an OPA/Cedar `Webhook` authorizer forced `kube-apiserver` to serialize **every single API read/write** (`kubelet` heartbeats, pod watches, metrics scrapes) across HTTP to your webhook—killing API server latency under load.
 
@@ -514,7 +514,7 @@ func (a *K8sJWTAuthenticator) Authenticate(c OIDCClaims) (Principal, error) {
 	if a.RequireMFA {
 		mfaOK := false
 		for _, method := range c.AMR {
-			if method == "mfa" || method == "hwk" || method == "swk" {
+			if method == "mfa" || method == "hwk" {
 				mfaOK = true
 				break
 			}
