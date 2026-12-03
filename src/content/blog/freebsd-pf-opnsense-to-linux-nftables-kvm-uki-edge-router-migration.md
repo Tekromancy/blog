@@ -13,7 +13,7 @@ Top-of-rack edge firewalls accumulate years of state: dozens of NAT port-forward
 
 The hard part is **semantic mismatch inside the kernel data plane**.
 
-FreeBSD's `pf` evaluates rules last-match-wins unless marked `quick`, applies `rdr` before filter inspection while keeping `<associated-rule-id>` metadata, defaults to stateful return-path binding via `reply-to`, and runs inside a monolithic appliance kernel alongside reverse proxies and web UIs. Linux Netfilter splits packet processing across prioritized `prerouting`, `input`, `forward`, and `postrouting` hooks inside `table inet`, enforces strict connection-tracking state validation (`ct state invalid`), leaks host traffic onto L2 WAN bridges if `br_netfilter` or host IPv6 SLAAC is left enabled, and drops asymmetric LAN-to-OPT flows silently the moment a hypervisor and virtual edge router share a flat bridge without deterministic return routes.
+FreeBSD's `pf` evaluates rules last-match-wins unless marked `quick`, applies `rdr` before filter inspection while keeping `<associated-rule-id>` metadata, keeps state by default (with explicit `reply-to` available to pin return paths to an ingress gateway), and runs inside a monolithic appliance kernel alongside reverse proxies and web UIs. Linux Netfilter splits packet processing across prioritized `prerouting`, `input`, `forward`, and `postrouting` hooks inside `table inet`, lets you drop out-of-window packets with an explicit `ct state invalid` rule, leaks host traffic onto L2 WAN bridges if `br_netfilter` or host IPv6 SLAAC is left enabled, and drops asymmetric LAN-to-OPT flows silently the moment a hypervisor and virtual edge router share a flat bridge without deterministic return routes.
 
 Getting this migration right turns your top-of-rack edge into an **ephemeral, immutable, sub-second rebootable Linux micro-perimeter** sitting cleanly ahead of your bare-metal hypervisor and Kubernetes control planes—with zero-downtime `efibootmgr --bootnext` rollback if a single packet goes missing during cutover.
 
@@ -68,7 +68,7 @@ Line-by-line regex converters between `pf.conf` (or OPNsense `config.xml`) and `
 2. **Post-DNAT Target Rewriting (`rdr` + `<associated-rule-id>`) & Hairpin Reflection**:
    In OPNsense/pfSense, creating a port forward (`rdr`) generates an associated WAN filter rule referencing the external alias/target (`<associated-rule-id>`). On Linux, `dstnat` (`priority -100`) executes **before** `forward` (`priority 0`). By the time the packet reaches `chain forward`, `ip daddr` and `tcp dport` already hold the **internal RFC 1918 server IP and internal port**, *not* the public VIP and external port!
    - Worse still: naive translators sometimes emit a blanket `ct status dnat accept` in `forward` to avoid tracking the translated tuple—silently bypassing per-interface, per-source-ACL, and per-service firewall policies on every port forward. Always bind the `forward` rule to `(iifname, ip saddr, ip daddr <internal_ip>, th dport <internal_port>, ct status dnat)`.
-   - For **NAT reflection (hairpinning)** where LAN clients hit the public VIP, you need *both* a `prerouting` `dnat` rule matching internal ingress (`iifname != $WAN_IF`) **and** a matching `postrouting` `masquerade` rule (`iifname == oifname`) so the internal backend replies through the router instead of answering the LAN client directly from `10.20.0.50` (which breaks the client's TCP 3-way handshake).
+   - For **NAT reflection (hairpinning)** where LAN clients hit the public VIP, you need *three* pieces: a `prerouting` `dnat` rule matching internal ingress (`iifname != $WAN_IF`), a `forward` rule permitting the post-DNAT tuple on **transit ingress as well as WAN ingress** (`iifname { $WAN_IF, $TRANSIT_IF }`), and a matching `postrouting` `masquerade` rule (`iifname == oifname`) so the internal backend replies through the router instead of answering the LAN client directly from `10.20.0.50` (which breaks the client's TCP 3-way handshake). A `forward` rule that only names `$WAN_IF` silently drops every hairpin SYN at `policy drop` while external clients work fine.
 3. **The `table inet` Dual-Stack `masquerade` Footgun**:
    `table inet` unifies IPv4 and IPv6 rule evaluation cleanly, eliminating duplicate `ip` and `ip6` tables. However, writing bare `oifname $WAN_IF masquerade` inside `table inet postrouting` causes Linux Netfilter to attempt **NAT66 masquerading on outbound IPv6 packets** (or fail ruleset loading depending on kernel/nft versions, or silently mangle SLAAC/IA_PD source addresses into the router's single WAN link address).
    - **Hardened invariant**: Always prefix IPv4 NAT inside `table inet` with **`meta nfproto ipv4`**:
@@ -86,7 +86,7 @@ Line-by-line regex converters between `pf.conf` (or OPNsense `config.xml`) and `
      ip route add default via 203.0.113.1 dev eth2 table 200
      ```
 6. **`pf scrub` & BSD Pseudo-Groups vs. Linux MSS Clamping + `flowtable`**:
-   Skip BSD-only interface groups (`lo0`, `pflog0`, `pfsync0`, `enc0`) during translation—Linux handles loopback via explicit `iifname "lo" accept` and logs via `nfnetlink_log` (`log group`). Replace `scrub in on $WAN max-mss 1452` with `tcp flags syn tcp option maxseg size set rt mtu`. When adding a Linux **`flowtable`** for near-wire-speed established forwarding (skipping per-packet Netfilter traversal after the initial handshake), bind the `flowtable` to **base Ethernet/virtio devices (`eth0`, `eth1`)** rather than stacked VLAN sub-interfaces on older LTS kernels, and verify offload interaction with any `tc`/`IFB` traffic-shaping queues you run on WAN.
+   Skip BSD-only interface groups (`lo0`, `pflog0`, `pfsync0`, `enc0`) during translation—Linux handles loopback via explicit `iifname "lo" accept` and logs via `nfnetlink_log` (`log group`). Replace `scrub in on $WAN all max-mss 1452` with `tcp flags syn tcp option maxseg size set rt mtu`. When adding a Linux **`flowtable`** for near-wire-speed established forwarding (skipping per-packet Netfilter traversal after the initial handshake), bind the `flowtable` to **base Ethernet/virtio devices (`eth0`, `eth1`)** rather than stacked VLAN sub-interfaces on older LTS kernels, and verify offload interaction with any `tc`/`IFB` traffic-shaping queues you run on WAN.
 
 ### `pf`-to-`nftables` Semantic Mapping Reference
 
@@ -223,7 +223,9 @@ table inet edge_fw {
 
         # Explicit post-DNAT forward permission (mirrors pf `<associated-rule-id>`)
         # Note: daddr and dport reflect the *translated* target after dstnat!
-        iifname $WAN_IF ip daddr $INTERNAL_WEB tcp dport 8443 ct status dnat accept
+        # Transit ingress MUST be included: hairpin SYNs arrive on $TRANSIT_IF,
+        # not $WAN_IF — a WAN-only rule silently drops all NAT reflection.
+        iifname { $WAN_IF, $TRANSIT_IF } ip daddr $INTERNAL_WEB tcp dport 8443 ct status dnat accept
 
         # Downstream segment egress to WAN & controlled inter-VLAN policy
         iifname $TRANSIT_IF oifname { $WAN_IF, $WAN2_IF } ip saddr { $LAN_NET, $OPT1_NET, $OPT2_NET } accept
@@ -252,7 +254,7 @@ Many top-of-rack deployments already run OPNsense virtualized inside a KVM/libvi
 Why a **diskless UKI** instead of a host-resident firewall or a traditional QCOW2 Linux router VM?
 
 - **Zero persistent guest attack surface**: A signed PE32+ UKI (`kernel` + hardened `initramfs` + command line rolled into one EFI executable) boots directly via OVMF into a read-only `tmpfs` with **one static Go/Rust control-plane binary as PID 1**—no `sshd`, no package manager, no Python runtime, no writable `/var` disk for an attacker who cracks a parser vulnerability to persist across reboot.
-- **Millisecond kernel restarts via signed `kexec_file_load(2)`**: When paired with `CONFIG_KEXEC_FILE=y` and `CONFIG_KEXEC_SIG_FORCE=y` (while keeping unsigned `CONFIG_KEXEC=n`), patching the edge UKI skips QEMU/OVMF PCI enumeration entirely and transitions kernel-to-kernel in under a second.
+- **Millisecond kernel restarts via signed `kexec_file_load(2)`**: When paired with `CONFIG_KEXEC_FILE=y` and `CONFIG_KEXEC_SIG_FORCE=y` (with the legacy unsigned `kexec_load(2)` path disabled via `CONFIG_KEXEC=n`), patching the edge UKI skips QEMU/OVMF PCI enumeration entirely and transitions kernel-to-kernel in under a second.
 - **Hypervisor host handles heavy stateful services cleanly**: Heavyweight L7 services—HAProxy TLS termination, Unbound recursive DNS, Kea DHCPv4/v6, WireGuard mesh hubs, and observability collectors—stay on the hardened bare-metal Linux host (or isolated containers) *behind* the micro-VM's `nftables` shield, instead of exposing the hypervisor's host NIC stack directly to raw Internet packets.
 
 ### Threat-Model & Operational Comparison
@@ -306,7 +308,7 @@ If your hypervisor has multiple physical NICs, dedicating one NIC exclusively vi
 An **IP-less Linux L2 bridge (`br-wan`)** gives nearly identical L3 isolation with clean `virtio-net` multi-queue performance, provided you enforce four mandatory host invariants:
 
 1. **Zero Host Addresses & Zero Link-Local IPv6 (`disable_ipv6=1`)**:
-   By default, Linux assigns an `fe80::` link-local IPv6 address to every `UP` bridge and sends Router Solicitations (`RS`) onto the ISP wire—exposing the hypervisor host's NDP stack to the Internet and confusing single-DUID ISP DHCPv6-PD leases!
+   By default, Linux assigns an `fe80::` link-local IPv6 address to every `UP` bridge—exposing the hypervisor host's NDP stack to the Internet and confusing single-DUID ISP DHCPv6-PD leases!
    Configure `systemd-networkd` and `sysctl` so `br-wan` and its slave `enp2s0` remain pure L2 wires:
    ```ini
    # /etc/systemd/network/10-br-wan.netdev
@@ -445,7 +447,7 @@ WithoutRA=solicit
 PrefixDelegationHint=::/56
 UseDNS=no
 
-# /etc/systemd/network/30-lan-track6.network (Downstream Subnet 0x01)
+# /etc/systemd/network/30-lan-track6.network (Downstream Subnet 0x01; VLAN sub-interface on the guest's LAN-facing NIC in the direct-NIC variant of §3)
 [Match]
 Name=eth1.10
 [Network]
@@ -998,6 +1000,7 @@ If the new stack drops WAN DHCP/VLAN tagging, fails HAProxy cert assembly, or re
 | :--- | :--- | :--- | :--- |
 | **Non-`quick` `pf` Rule Inversion** | `pf` evaluates last-match without `quick`; `nft` is strictly first-match | Narrow block or exception rule stops firing after migration | Place `quick` rules first; reverse non-`quick` rules above `policy drop` |
 | **Port Forward (`rdr`) Blocked in `forward`** | `dstnat` rewrites `ip daddr` & `dport` before `forward` runs | DNAT increments in `prerouting`, packets drop in `forward` | Match post-DNAT `(ip daddr <int_ip>, th dport <int_port>, ct status dnat)` |
+| **NAT Reflection (Hairpin) SYN Dropped** | `forward` rule permits post-DNAT tuple on WAN ingress only | External clients reach the service; LAN clients hitting the public VIP time out | Permit the post-DNAT tuple on transit ingress too: `iifname { $WAN_IF, $TRANSIT_IF }` |
 | **NAT66 Breaking IPv6 Prefix Routing** | Bare `oifname $WAN_IF masquerade` inside `table inet` | All internal IPv6 traffic collapses to router's single WAN address | Guard every IPv4 masquerade/SNAT rule with `meta nfproto ipv4` |
 | **Empty Blocklist Becomes Wildcard Drop** | Translator omits address matcher when external alias is empty | 100% WAN traffic drops immediately on boot | Emit empty `set <name> { type ipv4_addr; }` and preserve `@<name>` predicate |
 | **`br_netfilter` Blackholes `br-wan`** | Docker/K8s loads `br_netfilter` with `bridge-nf-call-iptables=1` | Host `FORWARD DROP` kills WAN frames before guest `vnet0` sees them | Pin `bridge-nf-call-{ip,ip6,arp}tables = 0` in `sysctl` |
