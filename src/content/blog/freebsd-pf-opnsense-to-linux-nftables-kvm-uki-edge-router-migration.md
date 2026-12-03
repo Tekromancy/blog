@@ -6,7 +6,7 @@ updatedDate: "2026-12-03"
 heroImage: "56.jpg"
 tags: ["linux", "nftables", "freebsd", "pf", "kvm", "networking", "security", "virtualization"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Top-of-rack edge firewalls accumulate years of state: dozens of NAT port-forwards, multi-subnet DHCP reservations, split-horizon DNS overrides, reverse-proxy TLS termination rules, WireGuard meshes, and ISP-specific VLAN quirks. When teams migrate from a **FreeBSD `pf` appliance** (such as **OPNsense** or **pfSense**) onto a modern **Linux `nftables` + KVM-virtualized diskless Unified Kernel Image (UKI) edge router**, the hard part is rarely translating syntax.

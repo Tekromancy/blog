@@ -6,7 +6,7 @@ updatedDate: "2026-12-02"
 heroImage: "55.jpg"
 tags: ["identity", "authz", "ldap", "active-directory", "oidc", "kubernetes", "security", "linux"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Most infrastructure teams choose an authorization architecture backwards. Someone asks *"how should we handle AuthZ?"*, and within fifteen minutes the thread turns into an argument between an old-guard systems engineer demanding Active Directory or FreeIPA, a platform engineer deploying Keycloak or Authentik, a homelab/edge purist advocating Authelia, and an application architect asking why none of them natively solve document-level permissions like Google Docs sharing.
