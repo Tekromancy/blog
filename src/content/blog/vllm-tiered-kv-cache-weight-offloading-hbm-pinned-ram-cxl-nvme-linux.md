@@ -27,7 +27,7 @@ Before tuning a single vLLM flag or YAML key, map your hardware interconnects. E
 
 $$\text{Bandwidth Ratio} = \frac{BW_{\text{HBM}}}{BW_{\text{Tier}}}$$
 
-When HBM3e delivers **3.35 TB/s** (`H100 SXM`) and PCIe Gen5 x16 delivers **~50–55 GB/s** effective unidirectional DMA throughput (64 GB/s raw link rate minus TLP framing and PCIe protocol overhead), crossing the PCIe root complex introduces a **~60× bandwidth cliff**.
+When HBM3 delivers **3.35 TB/s** (`H100 SXM`; HBM3e on the `H200` reaches **4.8 TB/s**) and PCIe Gen5 x16 delivers **~50–55 GB/s** effective unidirectional DMA throughput (64 GB/s raw link rate minus TLP framing and PCIe protocol overhead), crossing the PCIe root complex introduces a **~60× bandwidth cliff**.
 
 ```text
 +-----------------------------------------------------------------------------------+
@@ -51,7 +51,7 @@ When HBM3e delivers **3.35 TB/s** (`H100 SXM`) and PCIe Gen5 x16 delivers **~50�
 |                 │                                                                 |
 |                 └──► TIER 3: Local NVMe Gen5 / NVMe-oF / Shared Cluster FS        |
 |                        ├── `O_DIRECT` bypasses OS Page Cache (no double-buffer)   |
-|                        └── ~7–28 GB/s RAID-0; block-addressed (4 KiB LBA)         |
+|                        └── ~14–28 GB/s RAID-0; block-addressed (4 KiB LBA)        |
 |                                                                                   |
 +-----------------------------------------------------------------------------------+
 ```
@@ -60,7 +60,7 @@ When HBM3e delivers **3.35 TB/s** (`H100 SXM`) and PCIe Gen5 x16 delivers **~50�
 
 | Memory / Storage Tier | Addressing Model | Effective Bandwidth (Unidirectional) | Typical Access Latency | Direct GPU Access? | Primary Role in vLLM Serving |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **HBM3e (`H100`/`H200`)** | Device VRAM (`cudaMalloc`) | `3,350–4,800 GB/s` | `~100 ns` | Native | Active weights, CUDA Graph buffers, hot KV blocks |
+| **HBM3 (`H100`) / HBM3e (`H200`)** | Device VRAM (`cudaMalloc`) | `3,350–4,800 GB/s` | `~100 ns` | Native | Active weights, CUDA Graph buffers, hot KV blocks |
 | **NVLink-C2C (`Grace-Hopper` / `GB200`)** | Coherent Unified Memory | `~450+ GB/s` (900 GB/s bidir) | `~150–250 ns` | Native (coherent) | High-speed KV & weight spill without PCIe cliff |
 | **Pinned DDR5 (`PCIe Gen5 x16`)** | `cudaHostAlloc` (`Unevictable`) | `~50–55 GB/s` | `~80–120 ns` (CPU) / `~1–2 us` (DMA) | Async DMA / UVA | Mandatory KV staging pool (`OffloadingConnector`), prefetch weights |
 | **Pinned DDR5 (`PCIe Gen4 x16`)** | `cudaHostAlloc` (`Unevictable`) | `~24–27 GB/s` | `~80–120 ns` (CPU) / `~2 us` (DMA) | Async DMA / UVA | Workstation / legacy server KV & cold MoE spill |
@@ -79,8 +79,8 @@ Consider **Llama-3.1-70B-Instruct** (`70.6B` parameters, `80` layers, `GQA` with
 
 2. **Prefill-vs-Load Crossover (`128K` context on an `H100` at 989 BF16 TFLOPS, 45% MFU = 445 TFLOPS effective)**:
    - **Cold Prefill Compute**: $\frac{2 \times 70.6\times 10^9 \times 131,072}{445.05 \times 10^{12}} \approx \mathbf{41.59\text{ s}}$ TTFT (even ignoring quadratic attention terms).
-   - **Pinned RAM DMA Restore (`52 GB/s` PCIe Gen5)**: $\frac{40.0\text{ GiB}}{52\text{ GB/s}} \approx \mathbf{0.77\text{ s}}$ (**54.1× faster TTFT**).
-   - **Gen5 NVMe RAID-0 Restore (`24 GB/s` sequential read)**: $\frac{40.0\text{ GiB}}{24\text{ GB/s}} \approx \mathbf{1.67\text{ s}}$ (**25.0× faster TTFT**).
+   - **Pinned RAM DMA Restore (`52 GB/s` PCIe Gen5)**: $40.0\text{ GiB} = 42.95\text{ GB}$, so $\frac{42.95\text{ GB}}{52\text{ GB/s}} \approx \mathbf{0.83\text{ s}}$ (**50.3× faster TTFT**).
+   - **Gen5 NVMe RAID-0 Restore (`24 GB/s` sequential read)**: $\frac{42.95\text{ GB}}{24\text{ GB/s}} \approx \mathbf{1.79\text{ s}}$ (**23.2× faster TTFT**).
 
 3. **Weight-Offload Decode Roofline (`Batch = 1` vs. High Batch)**:
    Now contrast that KV win against offloading **50% (`70.6 GB`)** of Llama-3.1-70B BF16 weights across that exact same `52 GB/s` PCIe Gen5 link:
@@ -98,7 +98,7 @@ Consider **Llama-3.1-70B-Instruct** (`70.6B` parameters, `80` layers, `GQA` with
 vLLM V1 ships two complementary production mechanisms to extend GPU prefix caching beyond HBM:
 
 1. **Native `OffloadingConnector` + `TieringOffloadingSpec`** (`vllm.v1.kv_offload`): Built directly into vLLM V1's scheduler and KV-connector interface—zero external Python dependencies, using a pinned CPU primary tier with asynchronous `cudaMemcpyAsync` DMA and optional cascading secondary tiers (`fs` or NIXL `obj`).
-2. **`LMCacheConnectorV1` (`LMCACHE_CONFIG_FILE`)**: A dedicated external KV-cache fabric that hooks into vLLM V1 via `--kv-transfer-config`, adding fine-grained token chunking (`chunk_size: 256`), `O_DIRECT` page-cache bypass, selective decode-cache persistence, cross-node P2P sharing, and **NVIDIA `cuFile` / AMD `hipFile` GPUDirect Storage (GDS)** direct GPU-to-NVMe DMA.
+2. **`LMCacheConnectorV1` (`LMCACHE_CONFIG_FILE`)**: A dedicated external KV-cache fabric that hooks into vLLM V1 via `--kv-transfer-config`, adding fine-grained token chunking (`chunk_size: 256`), `O_DIRECT` page-cache bypass, selective decode-cache persistence, cross-node P2P sharing, and **NVIDIA `cuFile` / AMD `hipFile` GPUDirect Storage (GDS)** direct GPU-to-NVMe DMA. (LMCache's in-process mode is deprecated upstream in favor of MP mode — the V1 connector config below still works, but evaluate MP mode for new deployments.)
 
 ![KV-Cache Tiering Data Paths Comparing Staged DMA + O_DIRECT Against Zero-Copy GPUDirect Storage Bypass](/images/vllm-kv-tiering-vs-gds-pipeline.jpg)
 *Figure 1: Contrast between staged host-RAM KV-cache tiering (`HBM → async DMA → Pinned Host RAM → O_DIRECT → NVMe`, cyan/emerald upper track) and zero-copy GPUDirect Storage (`HBM → cuFile GDS → NVMe`, amber/crimson lower track) bypassing the Linux OS page cache completely.*
@@ -198,7 +198,7 @@ extra_config:
   gds_path_sharding: "by_gpu"   # Pin each TP rank to its NUMA-local NVMe mount
 ```
 
-> **The `gds_buffer_size` HBM Overcommit Trap**: Notice `gds_buffer_size: 8192` reserves **8 GiB inside GPU HBM** for `cuFile` DMA bounce/registration buffers. On an 80 GiB GPU, that is **10% of total VRAM** (`0.10`). Leaving `--gpu-memory-utilization 0.90` alongside an 8 GiB GDS buffer pushes total HBM demand to **100%** and crashes KV-block allocation on startup! Lower `--gpu-memory-utilization` explicitly (e.g., to `0.80` on 80 GiB or `0.85` on 141 GiB H200) before enabling GDS.
+> **The `gds_buffer_size` HBM Overcommit Trap**: Notice `gds_buffer_size: 8192` reserves **8 GiB inside GPU HBM** for `cuFile` DMA bounce/registration buffers. (Key name is mode-dependent: `gds_buffer_size` in LMCache MP mode, `cufile_buffer_size` in the deprecated in-process mode.) On an 80 GiB GPU, that is **10% of total VRAM** (`0.10`). Leaving `--gpu-memory-utilization 0.90` alongside an 8 GiB GDS buffer pushes total HBM demand to **100%** and crashes KV-block allocation on startup! Lower `--gpu-memory-utilization` explicitly (e.g., to `0.80` on 80 GiB or `0.85` on 141 GiB H200) before enabling GDS.
 
 ### KV-Cache Tiering Architecture Matrix
 
@@ -271,7 +271,7 @@ vllm serve Qwen/Qwen2.5-72B-Instruct \
 Notice the strict invariants enforced by `PrefetchOffloadConfig`:
 - `offload_group_size > 0` triggers `prefetch` automatically when `--offload-backend auto` is left at its default.
 - `1 <= offload_num_in_group <= offload_group_size` (offloading more layers than exist in a group is invalid).
-- `offload_prefetch_step >= 1` (higher lookahead hides more latency at the cost of extra static HBM scratchpad buffers).
+- `offload_prefetch_step >= 0` in vLLM's schema (`Field(ge=0)`, default `1`); `0` means no lookahead — schema-valid but it hides nothing, so use `>= 1` in practice (higher lookahead hides more latency at the cost of extra static HBM scratchpad buffers).
 
 #### The Overlap Inequality & The Hybrid PCIe Contention Trap
 
@@ -279,7 +279,7 @@ For async prefetching to hide H2D latency completely, the time spent computing t
 
 $$T_{\text{compute, group}} \ge T_{\text{H2D, offloaded}} \implies \frac{(G - K)\cdot W_{\text{layer}}}{\text{Compute/HBM Time}} \ge \frac{K \cdot W_{\text{layer}}}{BW_{\text{PCIe}}}$$
 
-Notice from our `vllm_tier_audit.py` measurements on Llama-3.1-70B BF16 (`H100` PCIe Gen5): at `batch_size = 1`, HBM reads run ~**64× faster** than PCIe (`3,350 GB/s` vs. `52 GB/s`), so `overlap_ratio` for `group_size=4, num_in_group=2` is **`0.0155`**—compute finishes in milliseconds while H2D DMA still crawls across PCIe. Only large **prefill chunks** or **large decode batches** raise `T_compute` high enough (`>= 50–100×` longer per group) to push `overlap_ratio >= 1.0`.
+Notice from our `vllm_tier_audit.py` roofline model on Llama-3.1-70B BF16 (`H100` PCIe Gen5): at `batch_size = 1`, HBM reads run ~**64× faster** than PCIe (`3,350 GB/s` vs. `52 GB/s`), so `overlap_ratio` for `group_size=4, num_in_group=2` is **`0.0155`**—compute finishes in milliseconds while H2D DMA still crawls across PCIe. Only large **prefill chunks** or **large decode batches** raise `T_compute` high enough (`>= 50–100×` longer per group) to push `overlap_ratio >= 1.0`.
 
 Even worse: **combining heavy KV-cache tiering and weight offloading simultaneously on one PCIe x16 root complex (`PCIE_HYBRID_CONTENTION`)** forces bidirectional KV writes/reads (`D2H` + `H2D`) and layerwise weight `H2D` streams to fight for the same PCIe lanes and host memory controllers—causing tail-latency jitter across *both* TTFT and TPOT. Keep KV tiering and weight offloading decoupled on PCIe hosts unless your hardware uses coherent NVLink-C2C.
 
@@ -372,7 +372,7 @@ If you point `LMCacheConnectorV1` (`local_disk`) or `TieringOffloadingSpec` (`se
 2. **Respect `save_decode_cache` vs. Drive Write Endurance (DWPD)**:
    Look closely at `save_decode_cache: true` in `lmcache_config.yaml`. While **prefill** prefixes are written once and reused thousands of times, **decode tokens** are mostly unique per user generation. Persisting every single decoded token on Llama-3.1-70B BF16 (`320 KiB/tok`) at `120 tok/s` sustained throughput writes:
    $$120\text{ tok/s} \times 327,680\text{ B/tok} \times 86,400\text{ s/day} \approx \mathbf{3.40\text{ TB/day}}$$
-   On a **1.92 TB consumer/read-intensive NVMe drive rated at 0.6 DWPD (`1.15 TB/day`)**, enabling `save_decode_cache: true` silently burns **`3×` the drive's daily endurance budget** and wears out the flash in months! Keep `save_decode_cache: false` on NVMe tiers unless your workload genuinely branches/replays multi-agent decode trajectories across long sessions—or target high-endurance `3+ DWPD` enterprise NVMe / `Optane` / `DAX` tiers.
+   On a **1.92 TB consumer/read-intensive NVMe drive rated at 0.6 DWPD (`1.15 TB/day`)**, enabling `save_decode_cache: true` silently burns **`3×` the drive's daily endurance budget** and wears out the flash in months! Keep `save_decode_cache: false` on NVMe tiers unless your workload genuinely branches/replays multi-agent decode trajectories across long sessions—or target high-endurance `3+ DWPD` enterprise NVMe / `DAX` tiers.
 
 ---
 
@@ -416,7 +416,7 @@ spec:
     spec:
       containers:
         - name: vllm
-          image: vllm/vllm-openai:v0.14.0
+          image: vllm/vllm-openai:v0.34.0  # current stable (Nov 16, 2026); v0.33+ ships CUDA 13.0-only builds, needs an R580+ driver
           args:
             - "--model=meta-llama/Llama-3.1-70B-Instruct"
             - "--tensor-parallel-size=2"
@@ -553,8 +553,11 @@ def estimate_prefill_vs_load_sec(
 
     kv_bytes = kv_bytes_per_token(model) * prompt_tokens
     kv_gib = kv_bytes / GIB
-    ram_dma_s = kv_gib / hw.pcie_effective_gbps
-    nvme_stage_s = kv_gib / min(hw.nvme_read_gbps, hw.pcie_effective_gbps)
+    # PCIe/NVMe rates are GB/s (decimal), so convert KV bytes to GB first —
+    # dividing GiB by GB/s understates load time by ~7%.
+    kv_gb = kv_bytes / GB_DEC
+    ram_dma_s = kv_gb / hw.pcie_effective_gbps
+    nvme_stage_s = kv_gb / min(hw.nvme_read_gbps, hw.pcie_effective_gbps)
 
     return {
         "kv_gib": round(kv_gib, 3),
@@ -704,13 +707,14 @@ def audit_offload_plan(
                 )
             )
 
-    # 7. Prefetch group parameter invariants
+    # 7. Prefetch group parameter invariants (vLLM schema: step is ge=0, so only
+    #    negative steps are invalid; step 0 is valid but prefetches nothing)
     if plan.weight_mode == "prefetch":
         if (
             plan.offload_group_size <= 0
             or plan.offload_num_in_group <= 0
             or plan.offload_num_in_group > plan.offload_group_size
-            or plan.offload_prefetch_step < 1
+            or plan.offload_prefetch_step < 0
         ):
             findings.append(
                 Finding(
@@ -844,7 +848,7 @@ class TestVllmTierAudit(unittest.TestCase):
             cpu_offload_gb=48.0,
             offload_group_size=4,
             offload_num_in_group=6,  # invalid > group_size
-            offload_prefetch_step=0,  # invalid < 1
+            offload_prefetch_step=-1,  # invalid: vLLM schema is ge=0 (0 = no lookahead)
             base_runtime_ram_gb=24.0,
             sustained_decode_tok_s=150.0,
         )
@@ -907,7 +911,7 @@ if __name__ == "__main__":
 | **Cross-Socket NUMA DMA Cliff** | GPU on NUMA 0 accesses pinned RAM or NVMe controller wired to NUMA 1 | H2D/D2H KV restore drops by ~35–50% (`nvidia-smi topo -m` shows `SYS`) | Pin pod/service via `numactl --cpunodebind=N --membind=N` or `single-numa-node` |
 | **Batch=1 Weight Offload TPOT Collapse** | Offloading 50% of dense weights over PCIe Gen5 forces `70+ GB` reads per decode token | Single-stream TPOT jumps past `1.3 s/tok` (`< 1 tok/s`) | Keep weights resident (quantize FP8/FP4 or add TP), or restrict weight spill to high-batch/C2C |
 | **Hybrid KV + Weight PCIe Saturation** | KV offload (`D2H`/`H2D`) and weight prefetch (`H2D`) share one PCIe x16 root complex | Both TTFT and TPOT degrade erratically whenever long-context prefill overlaps decode | Separate KV tiering and weight offloading on PCIe hosts; reserve hybrid for NVLink-C2C |
-| **Prefetch Configuration Rejection** | `offload_num_in_group > offload_group_size` or `offload_prefetch_step < 1` | Immediate vLLM `EngineCore` config validation error at boot | Enforce `offload_group_size > 0`, `1 <= num_in_group <= group_size`, `step >= 1` |
+| **Prefetch Configuration Rejection** | `offload_num_in_group > offload_group_size` or `offload_prefetch_step < 0` | Immediate vLLM config validation error at boot (`ge=0` schema) | Enforce `offload_group_size > 0`, `1 <= num_in_group <= group_size`, `step >= 0` (use `>= 1` in practice — `0` prefetches nothing) |
 | **Premature NVMe Flash Wear-Out** | `save_decode_cache: true` flushes every unique decode token (`320 KiB/tok`) to low-DWPD SSD | Multi-terabyte daily writes exhaust drive SMART media wearout months early | Set `save_decode_cache: false` for standard chat/RAG; reserve decode persistence for `3+ DWPD` |
 | **Missing CPU Gateway in `TieringOffloadingSpec`** | Operator omits `cpu_bytes_to_use` assuming GPU DMA writes straight to `"fs"` | `TieringOffloadingSpec` rejects config or stalls because secondary tiers lack GPU DMA | Always size a pinned CPU primary tier (`cpu_bytes_to_use` in bytes) ahead of `"fs"` |
 | **`/dev/shm` `Bus error` in TP Workers** | Default Docker/K8s `/dev/shm` (`64 MiB`) overflows during multi-GPU PyTorch/NCCL IPC | Worker crashes with `SIGBUS` or hangs during tensor-parallel initialization | Mount `emptyDir: { medium: Memory, sizeLimit: 32Gi }` at `/dev/shm` |
