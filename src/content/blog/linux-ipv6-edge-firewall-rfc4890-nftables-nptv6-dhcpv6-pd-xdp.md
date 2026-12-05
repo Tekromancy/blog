@@ -92,14 +92,14 @@ Two additional **`chain input` subtleties** routinely bite production edge firew
 | :---: | :--- | :--- | :--- | :--- | :--- |
 | **`1`** | Destination Unreachable | Any (`<= 255`) | **Allow** (rate-limited) | **Allow** (rate-limited) | Signals unreachable ports/routes; prevents long client stalls |
 | **`2`** | Packet Too Big | Any (`<= 255`) | **Allow** (before `invalid`) | **Allow** (rate-limited) | **Critical for PMTUD**; IPv6 routers do not fragment in flight |
-| **`3`** | Time Exceeded | Any (`<= 255`) | **Allow** (rate-limited) | **Allow Code 0** (`hop limit`) | Enables `traceroute6` and loop detection; drop Code 1 reassembly leaks if desired |
-| **`4`** | Parameter Problem | Any (`<= 255`) | **Allow** (rate-limited) | **Allow Codes 0–2** | Reports unrecognized IPv6 options / header syntax errors |
+| **`3`** | Time Exceeded | Any (`<= 255`) | **Allow** (rate-limited) | **Allow Code 0** (`hop limit`) | Code 0 enables `traceroute6` and loop detection; dropping Code 1 is stricter than RFC 4890 §4.3.2 (which tolerates it) — a deliberate reassembly-leak reduction |
+| **`4`** | Parameter Problem | Any (`<= 255`) | **Allow** (rate-limited) | **Allow Codes 0–2** | Reports unrecognized IPv6 options / header syntax errors; codes 1–2 must not be dropped per §4.3.1, code 0 tolerated per §4.3.2 |
 | **`128, 129`** | Echo Request / Reply | Any | **Allow** (strict rate limit) | **Allow** (strict rate limit) | Diagnostics; cap rate (e.g., `10/s`) to prevent CPU amplification |
 | **`130–132, 143`** | MLD Query / Report / Done | `hoplimit 1`, `fe80::/10` or `::/128` | **Allow** (on-link only) | **DROP unconditionally** | Multicast group membership is strictly link-local |
 | **`133, 135, 136`** | NDP RS / NS / NA | **`hoplimit 255`** | **Allow** (with `hoplimit 255`) | **DROP unconditionally** | Mandatory L2 resolution; `hoplimit 255` defeats off-link spoofing |
 | **`134`** | NDP Router Advertisement | **`hoplimit 255`**, `fe80::/10` | **Allow WAN-only** (drop LAN/DMZ) | **DROP unconditionally** | Prevents rogue SLAAC hijacking from untrusted internal hosts |
-| **`137`** | NDP Redirect | `hoplimit 255`, `fe80::/10` | **DROP** | **DROP** | Edge routers never accept redirects (`RFC 4890 §4.3.3`) |
-| **`138–142, 144+`** | Router Renumbering, Home Agent, Mobile IPv6 | — | **DROP** (unless explicitly used) | **DROP** | Eliminates unnecessary kernel/daemon attack surface |
+| **`137`** | NDP Redirect | `hoplimit 255`, `fe80::/10` | **DROP** | **DROP** | Edge routers never accept redirects (RFC 4890 §4.4.4 — explicit local-policy decision; §4.3.3 covers transit only) |
+| **`138–142, 144+`** | Router Renumbering, Home Agent, Mobile IPv6 | — | **DROP** (unless explicitly used) | **DROP** | Eliminates unnecessary kernel/daemon attack surface; dropping Mobile IPv6 (144–147) in transit is stricter than RFC 4890 §4.3.2 — allow if mobility is deployed |
 
 ---
 
@@ -272,7 +272,10 @@ int xdp_ipv6_exthdr_guard(struct xdp_md *ctx)
 			__u16 frag_offset = foff_flags & 0xFFF8;
 			__u8 more_frags = foff_flags & 0x0001;
 
-			/* RFC 6946 / RFC 8200: Drop atomic fragments (offset == 0 && M == 0) */
+			/* RFC 6946 atomic fragment: drop as local hardening policy.
+			 * (RFC 6946 itself says to process atomic fragments as
+			 * unfragmented; dropping closes the reassembly-injection
+			 * vector outright.) */
 			if (frag_offset == 0 && more_frags == 0) {
 				bump_stat(STAT_DROP_ATOMIC_FRAG);
 				return XDP_DROP;
@@ -325,6 +328,14 @@ int xdp_ipv6_exthdr_guard(struct xdp_md *ctx)
 			return XDP_DROP;
 		}
 
+		/* RFC 4302: AH is Next Header + Payload Len + Reserved + SPI +
+		 * Sequence Number (12 bytes) before any ICV, so an AH with
+		 * hdrlen 0 ((0+2)*4 = 8 bytes) is structurally impossible. */
+		if (nexthdr == IPPROTO_AH && hdr_bytes < 12) {
+			bump_stat(STAT_DROP_TRUNCATED);
+			return XDP_DROP;
+		}
+
 		nexthdr = opt->nexthdr;
 		offset += hdr_bytes;
 	}
@@ -365,8 +376,8 @@ $$\Delta = S_{\text{int}} \oplus_1 (\sim S_{\text{ext}})$$
 
 where $\oplus_1$ denotes 16-bit 1's-complement addition (end-around carry).
 - For **`/48` prefixes**: Outbound translation replaces bytes `[0..5]` with the external `/48` and sets 16-bit word `3` (the 16-bit subnet ID) to $W'_3 = W_3 \oplus_1 \Delta$. Because $S_{\text{ext}} \oplus_1 W'_3 = S_{\text{int}} \oplus_1 W_3$, the 16-bit 1's-complement sum of the entire 128-bit IPv6 address is **mathematically invariant**, leaving TCP/UDP/ICMPv6 checksums untouched!
-- **The `0xFFFF` Zero-Trap (`RFC 6296 §3.1`)**: In 1's-complement arithmetic, `0xFFFF` and `0x0000` both represent zero (`-0` and `+0`). If $W'_3$ evaluates to `0xFFFF`, RFC 6296 sets $W'_3 \leftarrow \text{0x0000}$—and crucially, **subnet ID `0xFFFF` in `/48` NPTv6 is unusable/reserved** because `0xFFFF` collides indistinguishably with `0x0000` on inverse translation.
-- For **`/56` prefixes**: Byte `6` belongs to the ISP-assigned `/56`, so word `3` cannot absorb the adjustment cleanly; RFC 6296 §3.2 places the compensating $\Delta$ in the **first non-`0xFFFF` 16-bit word of the 64-bit Interface Identifier (words `4..7`)**.
+- **The `0xFFFF` Zero-Trap (`RFC 6296 §3.2` / `§4.2`)**: In 1's-complement arithmetic, `0xFFFF` and `0x0000` both represent zero (`-0` and `+0`). If $W'_3$ evaluates to `0xFFFF`, RFC 6296 sets $W'_3 \leftarrow \text{0x0000}$—and crucially, **subnet ID `0xFFFF` in `/48` NPTv6 is unusable/reserved** because `0xFFFF` collides indistinguishably with `0x0000` on inverse translation.
+- For **`/56` prefixes**: Byte `6` belongs to the ISP-assigned `/56`, so word `3` cannot absorb the adjustment cleanly; RFC 6296 §3.5 places the compensating $\Delta$ in the **first non-`0xFFFF` 16-bit word of the 64-bit Interface Identifier (words `4..7`)**.
 
 ### Architectural Comparison: `ip6t_NPT` vs. `nftables` `prefix` NAT vs. `masquerade`
 
@@ -377,10 +388,10 @@ where $\oplus_1$ denotes 16-bit 1's-complement addition (end-around carry).
 | **NAT66 `masquerade`** | `nft_masq` (`nat` postrouting) | **Yes (port overload)** | Recalculates L4 csum + rewrites ports | **No** (stateful 5-tuple collapse) | N/A | Last-resort broken `/128` uplink (avoid on `/56` or `/64` WANs!) |
 
 ```text
-  Internal Host (`fd00:db80:1122:0010::443`, 1's-comp sum = 0x35C9)
+  Internal Host (`fd00:db80:1122:0010::443`, 1's-comp sum = 0xEDF6)
          │
          ├──► [ WAN1 Path (`2001:db8:100::/48`) ]
-         │      ├── `ip6t_NPT` (Stateless): rewrites word 3 -> `2001:db8:100:e9b6::443` (sum STILL 0x35C9)
+         │      ├── `ip6t_NPT` (Stateless): rewrites word 3 -> `2001:db8:100:bafa::443` (sum STILL 0xEDF6)
          │      └── `nftables` `snat ip6 prefix to`: preserves `:0010::443`, updates L4 csum via conntrack
          │
          └──► [ WAN2 Path (`2001:db8:200::/48`) ]
@@ -479,7 +490,7 @@ net.ipv6.neigh.default.gc_thresh3 = 4096
 net.ipv6.neigh.default.unres_qlen_bytes = 65536
 ```
 
-> **The `accept_ra` Ordering Trap**: Linux's `proc_dointvec` handler applies `net.ipv6.conf.all.*` and interface-specific sysctls sequentially. If a provisioning script writes `net.ipv6.conf.eth0.accept_ra = 2` *before* `net.ipv6.conf.all.forwarding = 1`, or skips `accept_ra = 2` on a SLAAC WAN link, the router boots without an IPv6 default route (`::/0`). Always bind `accept_ra = 2` per-WAN *after* `forwarding = 1`—or disable SLAAC completely (`accept_ra = 0`) when your WAN default route is delivered statically or via BGP/OSPFv3.
+> **The `accept_ra` Trap**: `accept_ra = 2` is a stored per-interface value — enabling `forwarding = 1` never resets it. The kernel's forwarding handler (`addrconf_fixup_forwarding()` in `net/ipv6/addrconf.c`) only flips the forwarding flag and purges already-learned default routes (`rt6_purge_dflt_routers()`); there is no `accept_ra` reset anywhere on that path, and the RA gate is evaluated at receipt time (`accept_ra == 2` overrules forwarding). So there is no ordering trap: `accept_ra = 2` works whether it is written before or after `forwarding = 1`. The real failure is leaving `accept_ra` at its default `1`, which the kernel treats as "accept RAs only while forwarding is disabled" — the router then boots with link-local connectivity only and no `::/0`, and ignores every later RA. Set `accept_ra = 2` per-WAN interface — or disable SLAAC completely (`accept_ra = 0`) when your WAN default route is delivered statically or via BGP/OSPFv3.
 
 ---
 
@@ -493,6 +504,9 @@ The entire ruleset below passed parser and netlink-hook validation via `unshare 
 #!/usr/sbin/nft -f
 # Hardened Dual-WAN Linux IPv6 Edge Firewall (table inet)
 # Syntax-checked via: unshare -r -n nft -c -f ipv6-edge-hardened.nft
+# NOTE (finalization 2026-12-05): the forward-chain ICMPv6 rules below were
+# code-filtered (Time Exceeded code 0, Parameter Problem codes 0-2) after that
+# check — re-run `nft -c -f` on a host with netlink before deploying.
 
 flush ruleset
 
@@ -631,7 +645,14 @@ table inet ipv6_edge {
 		ct state invalid counter drop
 
 		# RFC 4890 transit ICMPv6 error messages for PMTUD & traceroute.
-		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } \
+		# Code-filtered to match the decision matrix: Time Exceeded code 0
+		# only, Parameter Problem codes 0-2. Dropping Time Exceeded code 1
+		# is stricter than RFC 4890 §4.3.2 (which tolerates it).
+		icmpv6 type { destination-unreachable, packet-too-big } \
+			limit rate 100/second burst 200 packets accept
+		icmpv6 type time-exceeded icmpv6 code 0 \
+			limit rate 100/second burst 200 packets accept
+		icmpv6 type parameter-problem icmpv6 code { 0, 1, 2 } \
 			limit rate 100/second burst 200 packets accept
 
 		# Outbound LAN/DMZ egress (with MSS clamping to path/route MTU).
@@ -696,7 +717,7 @@ import (
 type NPTv6Translator struct {
 	Internal netip.Prefix
 	External netip.Prefix
-	// PrefixLen is 48 or 56 (RFC 6296 §3.1 adjustment sits in 16-bit word index 3).
+	// PrefixLen is 48 or 56 (RFC 6296 §3.1 adjustment, placed in 16-bit word index 3 per §3.4).
 	PrefixLen int
 	// Adjustment is the 1's-complement difference (Delta) applied to word 3.
 	Adjustment uint16
@@ -767,7 +788,7 @@ func NewNPTv6Translator(internal, external netip.Prefix) (*NPTv6Translator, erro
 }
 
 // TranslateOutbound maps an internal ULA/GUA address to its external prefix address,
-// placing the checksum-neutral adjustment in 16-bit word index 3 (RFC 6296 §3.1).
+// placing the checksum-neutral adjustment in 16-bit word index 3 (RFC 6296 §3.4).
 func (t *NPTv6Translator) TranslateOutbound(addr netip.Addr) (netip.Addr, error) {
 	if !t.Internal.Contains(addr) {
 		return netip.Addr{}, fmt.Errorf("address %s not inside internal prefix %s", addr, t.Internal)
@@ -786,10 +807,10 @@ func (t *NPTv6Translator) TranslateOutbound(addr netip.Addr) (netip.Addr, error)
 	}
 
 	if t.PrefixLen == 48 {
-		// RFC 6296 §3.1: Subnet ID 0xFFFF is unusable for /48 NPTv6 because +0 (0x0000)
+		// RFC 6296 §3.2/§4.2: Subnet ID 0xFFFF is unusable for /48 NPTv6 because +0 (0x0000)
 		// and -0 (0xFFFF) are indistinguishable in 1's-complement arithmetic.
 		if origWord3 == 0xFFFF {
-			return netip.Addr{}, errors.New("nptv6: /48 subnet ID 0xFFFF is reserved by RFC 6296 §3.1 (collides with 0x0000)")
+			return netip.Addr{}, errors.New("nptv6: /48 subnet ID 0xFFFF is reserved by RFC 6296 §4.2 (collides with 0x0000)")
 		}
 		binary.BigEndian.PutUint16(b[6:8], newWord3)
 	} else {
@@ -908,7 +929,7 @@ func EvaluateRFC4890(pkt ICMPv6Packet) (allow bool, reason string) {
 	switch pkt.Type {
 	case 1, 2, 3, 4:
 		if pkt.Chain == ChainForward && pkt.Type == 3 && pkt.Code != 0 {
-			return false, "drop time-exceeded code!=0 in forward (RFC 4890 §4.3.1)"
+			return false, "drop time-exceeded code!=0 in forward (RFC 4890 §4.3.2 lists Code 1 as normally-should-not-drop; dropping it in transit is a stricter local policy)"
 		}
 		if pkt.Chain == ChainForward && pkt.Type == 4 && pkt.Code > 2 {
 			return false, "drop unknown parameter-problem code in forward"
@@ -921,7 +942,7 @@ func EvaluateRFC4890(pkt ICMPv6Packet) (allow bool, reason string) {
 			return false, "drop MLD across routed boundary"
 		}
 		if pkt.HopLimit != 1 {
-			return false, "drop MLD with hoplimit != 1 (RFC 4890 §4.4.1)"
+			return false, "drop MLD with hoplimit != 1 (RFC 3810 MLDv2 message validation; RFC 4890 §4.4.1 lists MLD as must-not-drop local traffic)"
 		}
 		if !pkt.Src.IsLinkLocalUnicast() && !pkt.Src.IsUnspecified() {
 			return false, "drop MLD from non-link-local source"
@@ -947,7 +968,7 @@ func EvaluateRFC4890(pkt ICMPv6Packet) (allow bool, reason string) {
 		}
 		return true, "allow WAN upstream RA"
 	case 137:
-		return false, "drop ICMPv6 Redirect (RFC 4890 §4.3.3)"
+		return false, "drop ICMPv6 Redirect (RFC 4890 §4.4.4 explicit local-policy decision; §4.3.3 covers transit only)"
 	default:
 		return false, "drop unpermitted ICMPv6 type (default-deny)"
 	}
@@ -1042,8 +1063,35 @@ func TestNPTv6ChecksumNeutralityAndRoundTrip(t *testing.T) {
 		}
 
 		if _, err := tr.TranslateOutbound(netip.MustParseAddr("fd00:db80:1122:ffff:1:2:3:4")); err == nil {
-			t.Fatal("expected /48 subnet ID 0xFFFF to be rejected per RFC 6296 §3.1")
+			t.Fatal("expected /48 subnet ID 0xFFFF to be rejected per RFC 6296 §4.2")
 		}
+
+		// Article §3 worked example, locked in: fd00:db80:1122:0010::443
+		// (1's-complement sum 0xEDF6) translates under 2001:db8:100::/48 to
+		// 2001:db8:100:bafa::443 with the sum still 0xEDF6.
+		t.Run("article_section3_worked_example", func(t *testing.T) {
+			exTr, err := NewNPTv6Translator(
+				netip.MustParsePrefix("fd00:db80:1122::/48"),
+				netip.MustParsePrefix("2001:db8:100::/48"),
+			)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			exIn := netip.MustParseAddr("fd00:db80:1122:0010::443")
+			if got := addrOnesComplementSum(exIn); got != 0xEDF6 {
+				t.Fatalf("worked-example input sum got 0x%04x, want 0xEDF6", got)
+			}
+			exOut, err := exTr.TranslateOutbound(exIn)
+			if err != nil {
+				t.Fatalf("TranslateOutbound: %v", err)
+			}
+			if want := netip.MustParseAddr("2001:db8:100:bafa::443"); exOut != want {
+				t.Fatalf("worked-example translation got %s, want %s", exOut, want)
+			}
+			if got := addrOnesComplementSum(exOut); got != 0xEDF6 {
+				t.Fatalf("worked-example translated sum got 0x%04x, want 0xEDF6", got)
+			}
+		})
 
 		wrapSubnet := ^tr.Adjustment
 		if wrapSubnet != 0xFFFF {
