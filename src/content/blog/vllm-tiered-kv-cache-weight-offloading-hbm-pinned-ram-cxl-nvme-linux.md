@@ -6,7 +6,7 @@ updatedDate: "2026-12-04"
 heroImage: "57.jpg"
 tags: ["linux", "vllm", "llm-inference", "gpu", "cxl", "nvme", "kubernetes", "performance"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Production LLM inference hits two completely different GPU **High Bandwidth Memory (HBM)** walls—and engineers routinely break latency, burn through NVMe drives, or trigger Linux host OOM kills by conflating them:

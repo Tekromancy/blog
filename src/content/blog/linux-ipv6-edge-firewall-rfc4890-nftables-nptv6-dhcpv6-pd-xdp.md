@@ -6,7 +6,7 @@ updatedDate: "2026-12-05"
 heroImage: "58.jpg"
 tags: ["linux", "ipv6", "nftables", "ebpf", "xdp", "networking", "security", "kernel"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Most "dual-stack" perimeter firewalls fail IPv6 on day one because engineers import IPv4 muscle memory wholesale into a 128-bit protocol with fundamentally different control-plane physics.
