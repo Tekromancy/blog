@@ -6,14 +6,14 @@ updatedDate: "2026-12-06"
 heroImage: "59.jpg"
 tags: ["linux", "vllm", "llm-inference", "gpu", "arm64", "nvme", "cuda", "performance", "quantization"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Theory-only runbooks rot the instant they meet real kernel page tables, container namespaces, and upstream C++ bindings.
 
 In [Breaking the HBM Wall in vLLM V1: Tiered KV-Cache Offloading, LMCache O_DIRECT & GPUDirect Storage, UVA/CXL vs. Async Weight Prefetching, and Linux Pinned-Memory Internals](/blog/vllm-tiered-kv-cache-weight-offloading-hbm-pinned-ram-cxl-nvme-linux), we mapped out the five-tier memory hierarchy from GPU HBM down to NVMe flash and derived roofline models for KV-cache prefix restoration versus layerwise weight prefetching. Following the same zero-trust verification standard we applied in [Testing NVFP4, MXFP4, Hadamard Rotation, and SVDQuant on Real Silicon: A Grace Hopper GH200 & vLLM 0.30 Empirical Audit](/blog/testing-nvfp4-mxfp4-hadamard-svdquant-gh200-vllm-reality-check), we wired full-stack **HBM + NVRAM Offloading** into the **Eluvix** sovereign AI routing gateway (`@eluvix/router-core/vllm-offload`) and audited every single CLI flag, JSON schema, `/proc/meminfo` counter, and storage path against a live **NVIDIA Grace Hopper `GH200 480GB`** node (`athena`, `Linux 6.8.0-1068-nvidia-64k`, `aarch64`, Driver `620.70.10` / CUDA `13.5`, `vLLM 0.1.dev26393+gf247de72b` with `vllm-frontend-rs`).
 
-The live silicon audit exposed **five concrete errata**—spanning widely circulated community snippets, two-stage Pydantic validation traps, Linux `pin_user_pages` (`GUP`) vs. `Unevictable` memory accounting, and ARM64 `64 KiB` page-alignment waste—while pitting **native Hopper `SM90` `128×128` block-scaled `FP8` (`W8A8`)** head-to-head against **`NVFP4` (`W4A16` + `900 GB/s` NVLink-C2C MoE expert spill)**, **`32×32` `UE8M0` `MXFP8`**, and **dense `BF16` (`W16A16`)** across four co-resident production engines occupying `96.68 / 97.87 GiB` (`98.8%`) of HBM3.
+The live silicon audit exposed **five concrete errata**—spanning widely circulated community snippets, two-stage Pydantic validation traps, Linux `pin_user_pages` (`GUP`) vs. `Unevictable` memory accounting, and ARM64 `64 KiB` page-alignment waste—while pitting **native Hopper `SM90` `128×128` block-scaled `FP8` (`W8A8`)** head-to-head against **`NVFP4` (`W4A16` + `900 GB/s` NVLink-C2C MoE expert spill)**, **`32×32` `UE8M0` `MXFP8`**, and **dense `BF16` (`W16A16`)** across four co-resident production engines occupying `94.41 / 95.58 GiB` (`98.8%`) of HBM3.
 
 ![Isometric NVIDIA Grace Hopper GH200 Sovereign AI Citadel Cutaway Showing 72 ARM Neoverse-V2 Cores, 480 GiB LPDDR5X /dev/shm Monoliths, 900 GB/s NVLink-C2C Bridge, 96 GiB HBM3 Four-Engine Core, NVMe O_DIRECT Blades, and L7 Switchyard Prism](/images/gh200-vllm-tiered-offload-switchyard-citadel.jpg)
 *Figure 0: The empirical Grace Hopper GH200 serving topology on `athena`—an overhead Eluvix L7 Switchyard prism steers requests across four co-resident HBM3 inference engines (`96 GiB` cyan stacks) coupled over a `900 GB/s` violet-gold NVLink-C2C bridge to `72` ARM Neoverse-V2 cores, `480 GiB` emerald LPDDR5X `/dev/shm` regions, and amber `O_DIRECT` storage arrays.*
@@ -31,9 +31,9 @@ The live silicon audit exposed **five concrete errata**—spanning widely circul
 | **Docker Default `/dev/shm` (`64 MiB`) + OverlayFS Target** | **PASS (Confirmed Trap)** | Without `--ipc=host` or `--shm-size`, `check_shm_free_space` aborts any multi-GiB `SharedOffloadRegion`. Writing `256 MiB` of KV chunks to container `overlayfs` (`/tmp`) caps at **`1,421.9 MiB/s`** with zero thread scaling (`1 -> 16` threads), versus **`2,707.2 MiB/s` write / `6,099.2 MiB/s` read** on bind-mounted XFS. |
 | **ARM64 `64 KiB` Kernel Page Alignment (`BLOCK_SIZE_ALIGNMENT`)** | **NEW DISCOVERY** | On `6.8.0-1068-nvidia-64k`, `SharedOffloadRegion.BLOCK_SIZE_ALIGNMENT = mmap.PAGESIZE = 65,536` (`16×` x86_64's `4,096 B`). At `block_size = 16`, a `3 KiB/tok/rank` `NVFP4` KV slice (`49,152 B`) wastes **25.0% of `/dev/shm`** as padding (`75.0%` efficiency); `block_size = 64` restores **`100.0%`**. |
 | **Prefix-Cache TTFT Speedup (`88,380` Tokens on `Qwen4-35B-A3B-FP8`)** | **PASS (`17.1×` Speedup)** | Measured end-to-end through Eluvix Switchyard: cold `88,380`-token prompt prefill took **`1,941.4 ms`** (`45.5K tok/s`) vs. **`113.5 ms`** on warm prefix hit (**`17.1×` faster TTFT**), decoding `128` tokens at **`447.5–479.3 tok/s`** (`MTP=3`, `NVFP4` KV). |
-| **NVLink-C2C Sparse MoE Weight Spill vs. Dense PCIe UVA** | **PASS (`58.0–71.9 tok/s`)** | `Caveling-2-Mini` (`26B` MoE `NVFP4` + `--n-cpu-moe 99` spilling experts across `900 GB/s` NVLink-C2C into Grace LPDDR5X) holds just **`17.22 GiB` HBM3** while streaming at **`58.0–71.9 tok/s`** (`199–261 ms` TTFT)—`40–78×` faster than dense PCIe Gen5 UVA (`0.74–1.47 tok/s`). |
-| **Naive `"35B FP8 = ~33 GiB"` Checkpoint Sizing Rule** | **FAIL (`56.03 GiB` Actual)** | Dissecting cached frontier `"FP8"` safetensors shows `Qwen4-35B-A3B-FP8` is **`56.03 GiB`** (`30.00 GiB` `128×128` `FP8` experts + **`19.07 GiB` `FP8` `ple_ngram` lookup** + **`6.19 GiB` across `809` modules kept in `BF16`**), `GLM-5.3-Flash` keeps `1,509` modules (`12.90 GiB`) in `BF16` alongside `290.25 GiB` `FP8` experts, and `DeepSeek-V4.1-Flash` (`475.25 GiB`) mixes `32×32` `UE8M0` `MXFP8` with `FP4` routed experts. |
-| **Hopper `SM90` Native `FP8` (`W8A8`) vs. `NVFP4` (`W4A16` + C2C) & `BF16`** | **MEASURED CROSSOVER** | At `C = 16`, `Qwen4-35B-A3B-FP8` reaches **`2,996.3 tok/s` (`7.22 tok/J` at `415 W`)** and **`47,463 prefill tok/s`** (`24.3×` faster cold prefill than `NVFP4 + C2C` and **`15.3×` faster** across a 5-task reasoning suite: `6.98s` vs. `107.08s`), while `NVFP4 + C2C` cuts HBM3 residency by **`3.46×` (`17.22` vs. `59.56 GiB`)**. |
+| **NVLink-C2C Sparse MoE Weight Spill vs. Dense PCIe UVA** | **PASS (`58.0–71.9 tok/s`)** | `Caveling-2-Mini` (`26B` MoE `NVFP4` + `--n-cpu-moe 99` spilling experts across `900 GB/s` NVLink-C2C into Grace LPDDR5X) holds just **`16.82 GiB` HBM3** while streaming at **`58.0–71.9 tok/s`** (`199–261 ms` TTFT)—`40–97×` faster than dense PCIe Gen5 UVA (`0.74–1.47 tok/s`). |
+| **Naive `"35B FP8 = ~33 GiB"` Checkpoint Sizing Rule** | **FAIL (`56.03 GiB` Actual)** | Dissecting cached frontier `"FP8"` safetensors shows `Qwen4-35B-A3B-FP8` is **`56.03 GiB`** (`30.75 GiB` `128×128` `FP8` experts + **`19.07 GiB` `FP8` `ple_ngram` lookup** + **`6.19 GiB` across `809` modules kept in `BF16`**), `GLM-5.3-Flash` keeps `1,509` modules (`12.90 GiB`) in `BF16` alongside `290.25 GiB` `FP8` experts, and `DeepSeek-V4.1-Flash` (`475.25 GiB`) mixes `32×32` `UE8M0` `MXFP8` with `FP4` routed experts. |
+| **Hopper `SM90` Native `FP8` (`W8A8`) vs. `NVFP4` (`W4A16` + C2C) & `BF16`** | **MEASURED CROSSOVER** | At `C = 16`, `Qwen4-35B-A3B-FP8` reaches **`2,996.3 tok/s` (`7.22 tok/J` at `415 W`)** and **`47,463 prefill tok/s`** (`24.3×` faster cold prefill than `NVFP4 + C2C` and **`15.3×` faster** across a 5-task reasoning suite: `6.98s` vs. `107.08s`), while `NVFP4 + C2C` cuts HBM3 residency by **`3.46×` (`16.82` vs. `58.17 GiB`)**. |
 
 ---
 
@@ -56,7 +56,7 @@ Candidate [{'type': 'fs', 'root_dir': '/mnt/nvme/vllm-kv'}]
 
 Inside `vllm/v1/kv_offload/tiering/spec.py`, every entry in `secondary_tiers` **must be a dictionary** dispatched through `SecondaryTierFactory`, which pre-registers four production secondary managers (`fs`, `p2p`, `obj`, and `kvcr` checkpoint-restore, plus `example` and out-of-tree `module_path` plugins) and supports per-tier `EMABackpressureDetector` policies (`DropStorePolicy`) so slow disks drop cascading KV stores rather than stalling the GPU scheduler.
 
-During this audit, we caught and fixed this exact bug in Eluvix's initial `@eluvix/router-core/vllm-offload` builder before deploying to `athena`: `buildVllmKvTransferConfig()` now emits validated `FileSystemTierManager` dictionaries (`{ "type": "fs", "root_dir": "/var/cache/vllm-nvram", "n_read_threads": 16, "n_write_threads": 16 }`) mapped automatically to host vs. container bind-mount paths.
+During this audit, we caught this exact bug live in Eluvix's `@eluvix/router-core/vllm-offload` builder — and it is **not yet fixed upstream**: as of Eluvix origin `main` (`3d33ee0`, December 5, PR `#59`), `buildVllmKvTransferConfig()` still emits bare string tiers (`secondary_tiers: ['STORAGE']`), which `TieringOffloadingSpec` rejects at startup with the `AssertionError` above. The required fix is to emit validated `FileSystemTierManager` dictionaries (`{ "type": "fs", "root_dir": "/var/cache/vllm-nvram", "n_read_threads": 16, "n_write_threads": 16 }`) mapped automatically to host vs. container bind-mount paths — until that lands, any Eluvix-compiled `TieringOffloadingSpec` config must be hand-patched to dict form before it reaches `athena`.
 
 ### Crash #2: The Two-Stage `offload_prefetch_step = 0` Validation Trap
 
@@ -98,7 +98,7 @@ Inspecting `OffloadingSpecFactory` and `EngineArgs` on `athena` also revealed tw
 
 In Section 4.1 of our December 4 deep dive, we warned operators that vLLM's CPU KV pool allocates pinned memory via `cudaHostAlloc`, requires `ulimit -l unlimited` (`RLIMIT_MEMLOCK`), and shows up under `Unevictable` / `Mlocked` in `/proc/meminfo`.
 
-When we SSH'd into `athena`—where four GPU processes were actively serving traffic with `96.68 GiB` of HBM3 allocated—`/proc/meminfo` and container `ulimit` told a startlingly different story:
+When we SSH'd into `athena`—where four GPU processes were actively serving traffic with `94.41 GiB` of HBM3 allocated—`/proc/meminfo` and container `ulimit` told a startlingly different story:
 
 ```text
 # Inside running athena-qwen4 container:
@@ -171,10 +171,10 @@ Notice the subtle trap: modern Linux `6.8` `overlayfs` over NVMe actually passes
 
 Why does memory tiering and NVLink-C2C matter so much in day-to-day operations? Because real sovereign infrastructure rarely dedicates an entire `$30,000+` Grace Hopper node to a single model.
 
-On `athena`, **`96,678 MiB / 97,871 MiB` (`98.8%`)** of HBM3 is continuously occupied by **four specialized inference engines** running side-by-side—leaving just `1.19 GiB` of unallocated HBM3 headroom while `393 GiB` of coherent LPDDR5X sits ready across the **`900 GB/s` bidirectional NVLink-C2C** fabric:
+On `athena`, **`96,678 MiB / 97,871 MiB` (`98.8%`)** of HBM3 is continuously occupied by **four specialized inference engines** running side-by-side—leaving just `1.17 GiB` of unallocated HBM3 headroom while `393 GiB` of coherent LPDDR5X sits ready across the **`900 GB/s` bidirectional NVLink-C2C** fabric:
 
-![Eluvix Sovereign Switchyard and MCP Gateway Topology Routing Into Four Co-Resident Engines on an NVIDIA GH200 480GB Node Using 96.7 of 97.9 GiB HBM3 Plus 480 GiB NVLink-C2C LPDDR5X MoE Expert Spillover](/images/gh200-eluvix-four-engine-topology.jpg)
-*Figure 2: Live four-engine sovereign topology on `athena` (`96.7 / 97.9 GiB` HBM3)—Eluvix's Switchyard & MCP `2025-06-18` server steers frontier/long-context workloads to `Qwen4-35B-A3B-FP8` (`59.6 GiB` HBM, `NVFP4` KV, `1M` context), general/multimodal turns to `Caveling-2-Mini` (`17.2 GiB` HBM with cold MoE experts spilled over `900 GB/s` NVLink-C2C to `480 GiB` LPDDR5X), safety checks to `Qwen3Guard-4B` (`12.6 GiB`), and speech transcription to `Whisper-Large-v3` (`7.3 GiB`).*
+![Eluvix Sovereign Switchyard and MCP Gateway Topology Routing Into Four Co-Resident Engines on an NVIDIA GH200 480GB Node Using 94.4 of 95.6 GiB HBM3 Plus 480 GiB NVLink-C2C LPDDR5X MoE Expert Spillover](/images/gh200-eluvix-four-engine-topology.jpg)
+*Figure 2: Live four-engine sovereign topology on `athena` (`94.4 / 95.6 GiB` HBM3)—Eluvix's Switchyard & MCP `2025-06-18` server steers frontier/long-context workloads to `Qwen4-35B-A3B-FP8` (`58.2 GiB` HBM, `NVFP4` KV, `1M` context), general/multimodal turns to `Caveling-2-Mini` (`16.8 GiB` HBM with cold MoE experts spilled over `900 GB/s` NVLink-C2C to `480 GiB` LPDDR5X), safety checks to `Qwen3Guard-Gen-4B` (`12.3 GiB`), and speech transcription to `Whisper-Large-v3` (`7.1 GiB`).*
 
 ### Live End-to-End Benchmarks Through Eluvix (`Switchyard` + `eluvix-mcp`)
 
@@ -182,16 +182,16 @@ We connected **Eluvix** (`egressPolicy: "local-only"`, `kvPrefixAffinity: true`,
 
 | Workload Routed via Eluvix | Selected GH200 Engine | HBM3 Resident | Prompt Tokens | TTFT (`ms`) | Decode Throughput | Cost |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`88K`-Token Cold Telemetry Analysis** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, `NVFP4` KV, `MTP=3`) | `59.56 GiB` | `88,380` | `1,941.4 ms` | **`479.3 tok/s`** | `$0.00` |
-| **`88K`-Token Warm Follow-Up (`kvPrefixAffinity`)** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, Prefix Hit) | `59.56 GiB` | `88,380` | **`113.5 ms`** *(**`17.1×` faster**)* | **`447.5 tok/s`** | `$0.00` |
-| **`7.4K`-Token Cold -> Warm Multi-Turn** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, Prefix Hit) | `59.56 GiB` | `~7,385` | `370.5 ms -> 106.3 ms` *(**`3.49×`**)* | `~286 tok/s` | `$0.00` |
-| **Interactive Chat / Multimodal (`MoE` C2C Spill)** | `caveling-2-mini` (`26B` `NVFP4` + `--n-cpu-moe 99`) | **`17.22 GiB`** | `36` | **`261.4 ms`** | **`58.0 tok/s`** | `$0.00` |
+| **`88K`-Token Cold Telemetry Analysis** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, `NVFP4` KV, `MTP=3`) | `58.17 GiB` | `88,380` | `1,941.4 ms` | **`479.3 tok/s`** | `$0.00` |
+| **`88K`-Token Warm Follow-Up (`kvPrefixAffinity`)** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, Prefix Hit) | `58.17 GiB` | `88,380` | **`113.5 ms`** *(**`17.1×` faster**)* | **`447.5 tok/s`** | `$0.00` |
+| **`7.4K`-Token Cold -> Warm Multi-Turn** | `Qwen/Qwen4-35B-A3B-FP8` (`vLLM`, Prefix Hit) | `58.17 GiB` | `~7,385` | `370.5 ms -> 106.3 ms` *(**`3.49×`**)* | `~286 tok/s` | `$0.00` |
+| **Interactive Chat / Multimodal (`MoE` C2C Spill)** | `caveling-2-mini` (`26B` `NVFP4` + `--n-cpu-moe 99`) | **`16.82 GiB`** | `36` | **`261.4 ms`** | **`58.0 tok/s`** | `$0.00` |
 | **Agentic MCP `2025-06-18` `eluvix_route_chat`** | `eluvix-mcp` stdio (`17` tools) -> `gh200-qwen4-35b` | Shared | `14` | `< 120 ms` | Native NDJSON | `$0.00` |
 
 Two architectural takeaways jump straight out of these measurements:
 
 1. **Why NVLink-C2C + Sparse MoE Breaks the Weight-Offload Roofline Wall**:
-   On a PCIe Gen5 x16 server (`~52 GB/s`), offloading half of a dense 70B model craters single-stream decode to `0.74–1.47 tok/s`. On `athena`, `Caveling-2-Mini` (`26.07B` parameters) keeps attention, norms, multimodal `mmproj`, and its `dspark` speculative draft model in `17.22 GiB` of HBM3 while spilling MoE expert FFN weights (`--n-cpu-moe 99`, equivalent to vLLM's `--cpu-offload-gb <N> --cpu-offload-params experts`) into Grace LPDDR5X. Because MoE routing activates only a small subset of experts per token *and* NVLink-C2C delivers `~450+ GB/s` unidirectional coherent bandwidth (`~9×` PCIe Gen5), single-stream decode sustains a crisp **`58.0 tok/s`**—freeing `~20+ GiB` of HBM3 so `Qwen4-35B-A3B-FP8` can hold a **1,048,576-token `NVFP4` KV arena** alongside `Qwen3Guard-4B` and `Whisper-Large-v3`!
+   On a PCIe Gen5 x16 server (`~52 GB/s`), offloading half of a dense 70B model craters single-stream decode to `0.74–1.47 tok/s`. On `athena`, `Caveling-2-Mini` (`26.07B` parameters) keeps attention, norms, multimodal `mmproj`, and its `dspark` speculative draft model in `16.82 GiB` of HBM3 while spilling MoE expert FFN weights (`--n-cpu-moe 99`, equivalent to vLLM's `--cpu-offload-gb <N> --cpu-offload-params experts`) into Grace LPDDR5X. Because MoE routing activates only a small subset of experts per token *and* NVLink-C2C delivers `~450+ GB/s` unidirectional coherent bandwidth (`~9×` PCIe Gen5), single-stream decode sustains a crisp **`58.0 tok/s`**—freeing `~20+ GiB` of HBM3 so `Qwen4-35B-A3B-FP8` can hold a **1,048,576-token `NVFP4` KV arena** alongside `Qwen3Guard-Gen-4B` and `Whisper-Large-v3`!
 2. **Compiler-Enforced Hygiene in Eluvix (`@eluvix/router-core/vllm-offload`)**:
    Instead of hand-crafting brittle JSON strings, configuring **HBM + NVRAM Offload** on a `vllmNode` inside the **Eluvix Visual Node Routing Editor** now compiles hardened `vllm-offload.sh` scripts, `lmcache_config.yaml` (`use_odirect: true`, `save_decode_cache: false`), and Docker Compose overrides (`ipc: host` + dedicated host NVMe bind mounts, never `overlayfs`), while static graph diagnostics (`VLLM_OFFLOAD_CONFLICT` and `VRAM_OVERCOMMIT`) flag `NixlConnector` vs. `OffloadingConnector` collisions and out-of-bounds prefetch ratios before deployment.
 
@@ -234,7 +234,7 @@ Whenever engineers debate `FP8` versus 4-bit formats (`NVFP4`, `MXFP4`, `AWQ`) o
 To ground that comparison in real weights and live Hopper silicon—without evicting a single active container on `athena`—we ran a four-part audit across `athena`'s cached frontier checkpoints and live `vLLM` / `llama.cpp` engines.
 
 ![Split-Panel Comparison of Qwen4-35B-A3B-FP8 56.0 GiB Safetensors Anatomy and GH200 SM90 Native FP8 W8A8 2,996 tok/s Throughput Crossover vs NVFP4 NVLink-C2C Spill and Dense BF16](/images/gh200-fp8-vs-nvfp4-comparison.jpg)
-*Figure 3: Measured FP8 reality on `athena`—(left) safetensors header dissection of `Qwen4-35B-A3B-FP8` (`56.03 GiB`) revealing three distinct precision tiers (`30.0 GiB` `128×128` `FP8` routed experts, `19.1 GiB` `FP8` `ple_ngram` lookup table, and `809` modules totaling `6.2 GiB` kept in `BF16`), and (right) live `GH200` `SM90` throughput/energy scaling where native `FP8` `W8A8` hits `2,996.3 tok/s` (`7.22 tok/J`) at `C = 16` while `NVFP4 + C2C` preserves a `17.2 GiB` HBM3 footprint.*
+*Figure 3: Measured FP8 reality on `athena`—(left) safetensors header dissection of `Qwen4-35B-A3B-FP8` (`56.03 GiB`) revealing three distinct precision tiers (`30.75 GiB` `128×128` `FP8` routed experts, `19.1 GiB` `FP8` `ple_ngram` lookup table, and `809` modules totaling `6.2 GiB` kept in `BF16`), and (right) live `GH200` `SM90` throughput/energy scaling where native `FP8` `W8A8` hits `2,996.3 tok/s` (`7.22 tok/J`) at `C = 16` while `NVFP4 + C2C` preserves a `16.8 GiB` HBM3 footprint.*
 
 ### 5.1 Safetensors Dissection: Why Modern `"FP8"` Checkpoints Are Hybrid Precision Hierarchies
 
@@ -242,18 +242,18 @@ Parsing the raw `.safetensors` binary headers across three frontier checkpoints 
 
 | Cached Checkpoint on `athena` | On-Disk Size | `quantization_config` Scheme | Routed MoE Experts | PLE / N-Gram Lookup | Excluded `BF16` Modules (`Attn` / `Shared` / `Embed` / `Vision`) | Scale Overhead |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| **`Qwen/Qwen4-35B-A3B-FP8`** *(33 shards)* | **`56.03 GiB`** | `128×128` `FP8` + dynamic `1×128` act (`809` skipped) | `30.00 GiB` (`F8_E4M3`) | **`19.07 GiB`** (`F8_E4M3` + `0.04 GiB` `BF16`) | **`6.19 GiB` `BF16`** (`3.33` attn/shared, `1.90` embed/head, `0.83` vision, `0.85` MTP) | `8 MiB` (`F32`) |
+| **`Qwen/Qwen4-35B-A3B-FP8`** *(33 shards)* | **`56.03 GiB`** | `128×128` `FP8` + dynamic `1×128` act (`809` skipped) | `30.75 GiB` (`F8_E4M3`) | **`19.07 GiB`** (`F8_E4M3` + `0.04 GiB` `BF16`) | **`6.19 GiB` `BF16`** (attn/shared, embed/head, vision, MTP) | `8 MiB` (`F32`) |
 | **`zai-org/GLM-5.3-Flash`** *(62 shards)* | **`305.79 GiB`** | `128×128` `FP8` + dynamic `1×128` act (`1,509` skipped) | **`290.25 GiB`** (`F8_E4M3`) | `0.03 GiB` (`BF16`) | **`12.90 GiB` `BF16`** + `2.56 GiB` `FP8` attn (`9.49` attn/shared, `2.36` embed, `1.02` vision) | `73 MiB` (`F32`) |
 | **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** *(48 shards)* | **`475.25 GiB`** | **`32×32` `UE8M0` `MXFP8`** + **`expert_dtype: "fp4"`** | **`253.13 GiB` `FP4`** (`I8` packed) + `6.33 GiB` MTP `FP4` | **`183.40 GiB`** (`F8_E4M3`) | **`3.68 GiB` `BF16`** + `6.60 GiB` `FP8` attn/MTP | **`21.95 GiB`** (`F8_E8M0`) |
 
 Three hardware-co-design lessons jump straight out of those byte totals:
 
-1. **Why `"Qwen4-35B-A3B-FP8"` Occupies `56.03 GiB` on Disk (`59.56 GiB` HBM3) Instead of `32.6 GiB`**:
-   First, Qwen4's Per-Layer Embedding (`ple.ple_embedding.ngram_embedding`, `10,000,000` 3-gram rows × `2,048` width) adds **`19.07 GiB` of `F8_E4M3` lookup tables** on top of the `30.00 GiB` of routed MoE experts. Second, `modules_to_not_convert` explicitly exempts **`809` sensitive modules (`6.19 GiB`)**—every `linear_attn`, `self_attn`, `shared_expert`, hyper-connection mixer, router gate, token embedding, and vision block remains in full **`BF16`**!
+1. **Why `"Qwen4-35B-A3B-FP8"` Occupies `56.03 GiB` on Disk (`58.17 GiB` HBM3) Instead of `32.6 GiB`**:
+   First, Qwen4's Per-Layer Embedding (`ple.ple_embedding.ngram_embedding`, `10,000,000` 3-gram rows × `2,048` width) adds **`19.07 GiB` of `F8_E4M3` lookup tables** on top of the `30.75 GiB` of routed MoE experts. Second, `modules_to_not_convert` explicitly exempts **`809` sensitive modules (`6.19 GiB`)**—every `linear_attn`, `self_attn`, `shared_expert`, hyper-connection mixer, router gate, token embedding, and vision block remains in full **`BF16`**!
 2. **Why Block-Scaled `FP8` MoEs Pair Ideally with Selective NVLink-C2C UVA Offload**:
    Look at `GLM-5.3-Flash` (`305.79 GiB`): it cannot fit into `96 GiB` of HBM3 as a monolithic deployment, yet **`94.9%` (`290.25 GiB`)** of its bytes sit inside sparse routed `F8_E4M3` experts while dense attention, norms, and embeddings total just **`~15.5 GiB`**. On a `GH200 480GB`, pinning the `15.5 GiB` dense backbone in HBM3 and passing `--cpu-offload-gb 291 --cpu-offload-params experts` stages all `290.25 GiB` of `FP8` experts inside Grace's `480 GiB` LPDDR5X (`1 byte/weight` over `900 GB/s` NVLink-C2C—half the C2C transfer traffic of `BF16` experts with zero `W4A16` bit-unpacking overhead). Even on `Qwen4-35B-A3B-FP8`, offloading `ngram_embedding` (`--cpu-offload-params ngram_embedding`) reclaims **`19.07 GiB` of HBM3** at near-zero bandwidth cost because each token gathers only `O(1)` n-gram rows.
 3. **Why Next-Gen Checkpoints Split Precision by Operator Arithmetic Intensity (`DeepSeek-V4.1`)**:
-   Dense/batched attention projections are compute-bound on Hopper/Blackwell (`W8A8` `FP8`/`MXFP8`), whereas sparse `top-6-of-384` MoE experts are memory-bandwidth-bound at low batch sizes (`FP4` cuts expert bytes in half from `~506 GiB` `FP8` to `253.13 GiB` `FP4` + `15.82 GiB` `E8M0` scales).
+   Dense/batched attention projections are compute-bound on Hopper/Blackwell (`W8A8` `FP8`/`MXFP8`), whereas sparse `top-6-of-384` MoE experts are memory-bandwidth-bound at low batch sizes (`FP4` cuts expert bytes in half from `~506 GiB` `FP8` to `253.13 GiB` `FP4` + `21.95 GiB` `E8M0` scales).
 
 ### 5.2 Numerical Fidelity on Real `Qwen4` Tensors & the `1,144×` BOS Sink Activation Cliff
 
@@ -274,34 +274,34 @@ On static weights, `128×128` `FP8` delivers an **`11.0 dB` SQNR advantage (`12.
 
 ### 5.3 Live `GH200` Concurrency (`C = 1..16`), GPU Energy (`tok/J`), and `47K` Context Scaling
 
-Why keep `Qwen4-35B-A3B-FP8` resident in `59.56 GiB` of HBM3 when `Caveling-2-Mini-NVFP4` (`26B` MoE + C2C spill) needs only `17.22 GiB`? Because on Hopper `SM90` (`cutlass_scaled_mm_supports_fp4(sm_90) == False`), **`FP8` executes natively on `W8A8` Tensor Cores (`1,979 TFLOPS` dense)** whereas `NVFP4` must dequantize to `BF16`/`FP16` (`W4A16`) and stream expert weights across NVLink-C2C. Sweeping batch concurrency (`256` output tokens/req, sampled alongside `nvidia-smi` `power.draw` at `120 ms` intervals) exposes the massive multi-user divergence:
+Why keep `Qwen4-35B-A3B-FP8` resident in `58.17 GiB` of HBM3 when `Caveling-2-Mini-NVFP4` (`26B` MoE + C2C spill) needs only `16.82 GiB`? Because on Hopper `SM90` (`cutlass_scaled_mm_supports_fp4(sm_90) == False`), **`FP8` executes natively on `W8A8` Tensor Cores (`1,979 TFLOPS` dense)** whereas `NVFP4` must dequantize to `BF16`/`FP16` (`W4A16`) and stream expert weights across NVLink-C2C. Sweeping batch concurrency (`256` output tokens/req, sampled alongside `nvidia-smi` `power.draw` at `120 ms` intervals) exposes the massive multi-user divergence:
 
 | Live Engine on `athena` (`GH200 480GB`) | Precision & KV Regime | Concurrency (`C`) | Aggregate Throughput | Per-Stream Decode | `p50` TTFT | Mean / Peak GPU Power | Energy Efficiency |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`Qwen/Qwen4-35B-A3B-FP8`** *(59.6 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `1` | `398.2 tok/s` | **`423.8–459.4 tok/s`** | `37.6 ms` | `164.5 W` / `227.3 W` | `2.42 tok/J` |
-| **`Qwen/Qwen4-35B-A3B-FP8`** *(59.6 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `4` | `1,050.1 tok/s` | `321.0 tok/s` | `155.1 ms` | `321.3 W` / `362.3 W` | `3.27 tok/J` |
-| **`Qwen/Qwen4-35B-A3B-FP8`** *(59.6 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `8` | `1,813.6 tok/s` | `275.9 tok/s` | `144.7 ms` | `366.1 W` / `409.1 W` | `4.95 tok/J` |
-| **`Qwen/Qwen4-35B-A3B-FP8`** *(59.6 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | **`16`** | **`2,996.3 tok/s`** | **`223.7 tok/s`** | `147.2 ms` | `415.3 W` / `468.0 W` | **`7.22 tok/J`** |
-| **`Caveling-2-Mini-NVFP4`** *(17.2 GiB HBM)* | `26B` MoE `NVFP4` `W4A16` + `C2C` Spill (`dspark`) | `1` | `62.5 tok/s` | `71.9 tok/s` | `199.4 ms` | `153.9 W` / `183.3 W` | `0.41 tok/J` |
-| **`Caveling-2-Mini-NVFP4`** *(17.2 GiB HBM)* | `26B` MoE `NVFP4` `W4A16` + `C2C` Spill (`dspark`) | `4` | **`88.3 tok/s`** *(ceiling)* | `27.1 tok/s` | `685.3 ms` | `139.5 W` / `162.5 W` | `0.63 tok/J` |
-| **`Qwen/Qwen3Guard-Gen-4B`** *(12.6 GiB HBM)* | Dense `4B` `BF16` `W16A16` + `BF16` KV | `1` | `268.0 tok/s` | `278.4 tok/s` | `35.3 ms` | `386.7 W` / `435.9 W` | `0.69 tok/J` |
-| **`Qwen/Qwen3Guard-Gen-4B`** *(12.6 GiB HBM)* | Dense `4B` `BF16` `W16A16` + `BF16` KV | `4` | `1,031.3 tok/s` | `274.1 tok/s` | `57.9 ms` | `359.9 W` / `361.2 W` | `2.87 tok/J` |
+| **`Qwen/Qwen4-35B-A3B-FP8`** *(58.2 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `1` | `398.2 tok/s` | **`423.8–459.4 tok/s`** | `37.6 ms` | `164.5 W` / `227.3 W` | `2.42 tok/J` |
+| **`Qwen/Qwen4-35B-A3B-FP8`** *(58.2 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `4` | `1,050.1 tok/s` | `321.0 tok/s` | `155.1 ms` | `321.3 W` / `362.3 W` | `3.27 tok/J` |
+| **`Qwen/Qwen4-35B-A3B-FP8`** *(58.2 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | `8` | `1,813.6 tok/s` | `275.9 tok/s` | `144.7 ms` | `366.1 W` / `409.1 W` | `4.95 tok/J` |
+| **`Qwen/Qwen4-35B-A3B-FP8`** *(58.2 GiB HBM)* | `SM90` `128×128` `FP8` `W8A8` + `NVFP4` KV (`MTP=3`) | **`16`** | **`2,996.3 tok/s`** | **`223.7 tok/s`** | `147.2 ms` | `415.3 W` / `468.0 W` | **`7.22 tok/J`** |
+| **`Caveling-2-Mini-NVFP4`** *(16.8 GiB HBM)* | `26B` MoE `NVFP4` `W4A16` + `C2C` Spill (`dspark`) | `1` | `62.5 tok/s` | `71.9 tok/s` | `199.4 ms` | `153.9 W` / `183.3 W` | `0.41 tok/J` |
+| **`Caveling-2-Mini-NVFP4`** *(16.8 GiB HBM)* | `26B` MoE `NVFP4` `W4A16` + `C2C` Spill (`dspark`) | `4` | **`88.3 tok/s`** *(ceiling)* | `27.1 tok/s` | `685.3 ms` | `139.5 W` / `162.5 W` | `0.63 tok/J` |
+| **`Qwen/Qwen3Guard-Gen-4B`** *(12.3 GiB HBM)* | Dense `4B` `BF16` `W16A16` + `BF16` KV | `1` | `268.0 tok/s` | `278.4 tok/s` | `35.3 ms` | `386.7 W` / `435.9 W` | `0.69 tok/J` |
+| **`Qwen/Qwen3Guard-Gen-4B`** *(12.3 GiB HBM)* | Dense `4B` `BF16` `W16A16` + `BF16` KV | `4` | `1,031.3 tok/s` | `274.1 tok/s` | `57.9 ms` | `359.9 W` / `361.2 W` | `2.87 tok/J` |
 
 Look at how starkly those numbers separate the three regimes:
 - **Outrunning a `4B` Dense `BF16` Model with a `35B` `FP8` MoE**: At `C = 1`, `Qwen4-35B-A3B-FP8` (`3B` active `FP8` weights + `MTP=3`) decodes **`1.52×` faster** (`423.8` vs. `278.4 tok/s`) at **`3.5×` higher tokens per Joule** (`2.42` vs. `0.69 tok/J`) than a dense `4B` `BF16` model (`8 GB` of `BF16` weights streamed per token vs. `~3 GB` of active `FP8` weights!).
-- **`33.9×` Aggregate Throughput Advantage Under Batch Load**: Moving from `C = 1` to `C = 16`, `Qwen4-35B-A3B-FP8` scales **`7.52×` in aggregate throughput (`398.2 -> 2,996.3 tok/s`)** while still delivering **`223.7 tok/s` to each of the 16 concurrent users** (`7.22 tok/J`). By contrast, `Caveling-2-Mini-NVFP4` (`--n-cpu-moe 99`) saturates Grace CPU + NVLink-C2C expert dispatch around **`88.3 tok/s`** at `C = 4`.
+- **`33.9×` Aggregate Throughput Advantage Under Batch Load**: Moving from `C = 1` to `C = 16`, `Qwen4-35B-A3B-FP8` scales **`7.52×` in aggregate throughput (`398.2 -> 2,996.3 tok/s`)** while steady-state per-stream decode at `C = 16` still holds **`223.7 tok/s`** — and the aggregate `2,996.3 tok/s` at `415 W` works out to **`7.22 tok/J`**. (The two are different measurements — the aggregate rate includes prefill, so it is not `223.7 × 16`.) By contrast, `Caveling-2-Mini-NVFP4` (`--n-cpu-moe 99`) saturates Grace CPU + NVLink-C2C expert dispatch around **`88.3 tok/s`** at `C = 4`.
 
 The gap widens even further on **long-context prefill**, where compute-bound prompt ingestion hits Hopper's native `FP8` Tensor Cores squarely:
 
 | Prompt Scale | `Qwen4-35B-A3B-FP8` Cold TTFT (`Prefill tok/s`) | `Qwen4-35B-A3B-FP8` Warm Prefix TTFT | `Caveling-2-Mini-NVFP4` (`+C2C`) Cold TTFT (`Prefill tok/s`) | `Caveling-2-Mini-NVFP4` Warm Prefix TTFT | Cold Prefill Speedup (`FP8 / NVFP4+C2C`) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`~850` tok** | `105.4 ms` (`7,811 tok/s`) | `97.9 ms` (`1.1×`) | `478.1 ms` (`1,878 tok/s`) | `344.2 ms` (`1.4×`) | **`4.5×` faster TTFT** |
-| **`~6,300` tok** | `125.0 ms` (**`47,548 tok/s`**) | `108.3 ms` (`1.2×`) | `3,101.7 ms` (`2,151 tok/s`) | `372.5 ms` (`8.3×`) | **`24.8×` faster TTFT** |
-| **`~25,000` tok** | `501.5 ms` (**`46,994 tok/s`**) | **`107.9 ms`** (`4.6×`) | `13,589.2 ms` (`1,954 tok/s`) | `466.5 ms` (**`29.1×`**) | **`27.1×` faster TTFT** |
+| **`~5,900` tok** | `125.0 ms` (**`47,548 tok/s`**) | `108.3 ms` (`1.2×`) | `3,101.7 ms` (`2,151 tok/s`) | `372.5 ms` (`8.3×`) | **`24.8×` faster TTFT** |
+| **`~23,600` tok** | `501.5 ms` (**`46,994 tok/s`**) | **`107.9 ms`** (`4.6×`) | `13,589.2 ms` (`1,954 tok/s`) | `466.5 ms` (**`29.1×`**) | **`27.1×` faster TTFT** |
 | **`47,070` tok** | `991.7 ms` (**`47,463 tok/s`**) | **`109.2 ms`** (`9.1×`) | — *(exceeds interactive budget)* | — | — |
 | **`88,380` tok** | `1,941.4 ms` (**`45,524 tok/s`**) | **`113.5 ms`** (**`17.1×`**) | — *(`131K` max ctx)* | — | — |
 
-Notice how KV-cache quantization also acts as a **linear NVMe `O_DIRECT` bandwidth multiplier** for `TieringOffloadingSpec` and `FSOffloadingSpec`: at `athena`'s measured **`6,099.2 MiB/s` XFS `O_DIRECT` read rate**, restoring `Llama-3.3-70B` (`TP=1`) KV blocks from NVMe runs at `~19,986 tok/s` in `BF16` (`320 KiB/tok`), **`~39,972 tok/s` in `FP8` (`160 KiB/tok`, `2.0×`)**, and—on `Qwen4-35B-A3B`'s hybrid linear/GQA `NVFP4` KV (`12 KiB/tok`)—an astonishing **`~520,465 tok/s` from NVMe** (`11.4×` faster than cold `45.5K tok/s` GPU prefill, making NVMe tiering overwhelmingly net-positive even before `cuFile` GDS!).
+Notice how KV-cache quantization also acts as a **linear NVMe `O_DIRECT` bandwidth multiplier** for `TieringOffloadingSpec` and `FSOffloadingSpec`: at `athena`'s measured **`6,099.2 MiB/s` XFS `O_DIRECT` read rate**, restoring `Llama-3.3-70B` (`TP=1`) KV blocks from NVMe runs at `~19,517 tok/s` in `BF16` (`320 KiB/tok`), **`~39,035 tok/s` in `FP8` (`160 KiB/tok`, `2.0×`)**, and—on `Qwen4-35B-A3B`'s hybrid linear/GQA `NVFP4` KV (`12 KiB/tok`)—an astonishing **`~520,465 tok/s` from NVMe** (`11.4×` faster than cold `45.5K tok/s` GPU prefill, making NVMe tiering overwhelmingly net-positive even before `cuFile` GDS!).
 
 ### 5.4 Deterministic Engineering Quality & the Compound `<think>` Wall-Clock Penalty
 
@@ -316,7 +316,7 @@ Finally, we ran five deterministic systems-engineering tasks (`temperature = 0`,
 | **5. SSRF `dns.lookup` -> `fetch` TOCTOU / DNS Rebinding Fix** | **PASS** (names DNS rebinding + IP pinning) in **`2.08 s`** (`779` tok) | **PASS** (names DNS rebinding + single resolve) in **`11.18 s`** (`640` tok) | **`5.4×` faster** |
 | **5-Task Engineering Suite Total** | **`5 / 5` Passed in `6.98 s` Total** | **`4 / 5` Passed in `107.08 s` Total** | **`15.3×` faster** |
 
-Look closely at Task #3 (`align_odirect_range`): **both models wrote 100% bug-free Python that passed all four `O_DIRECT` alignment assertions**, yet `Caveling-2-Mini-NVFP4` took **`31.53 seconds` vs. `1.41 seconds` (`22.4×` slower)**! With reasoning models, lower bit precision and smaller capacity often lengthen internal `<think>` self-verification chains (`1,829` vs. `170` reasoning chunks) *at the exact same time* that `W4A16` + C2C offload runs `7×` slower per token—creating a **quadratic-feeling latency penalty (`tokens × ms/token`)** on hard synthesis tasks unless an L7 router like Eluvix Switchyard escalates complex/code prompts to the HBM-resident `FP8` engine while keeping lightweight chat and multimodal turns on the `17.2 GiB` `NVFP4` worker.
+Look closely at Task #3 (`align_odirect_range`): **both models wrote 100% bug-free Python that passed all four `O_DIRECT` alignment assertions**, yet `Caveling-2-Mini-NVFP4` took **`31.53 seconds` vs. `1.41 seconds` (`22.4×` slower)**! With reasoning models, lower bit precision and smaller capacity often lengthen internal `<think>` self-verification chains (`1,829` vs. `170` reasoning chunks) *at the exact same time* that `W4A16` + C2C offload runs `7×` slower per token—creating a **quadratic-feeling latency penalty (`tokens × ms/token`)** on hard synthesis tasks unless an L7 router like Eluvix Switchyard escalates complex/code prompts to the HBM-resident `FP8` engine while keeping lightweight chat and multimodal turns on the `16.8 GiB` `NVFP4` worker.
 
 ---
 
