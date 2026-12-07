@@ -1,6 +1,6 @@
 ---
 title: "Linux UDP Socket Collisions, AF_PACKET Raw DHCPv4, and NETLINK_SOCK_DIAG: Why 0.0.0.0%lxcbr0:67 Breaks Unicast Daemons, Kernel udp_lib_get_port Internals, cBPF Filters, and Self-Healing Socket Probes"
-description: "A Linux kernel networking deep dive into multi-daemon UDP port collisions—dissecting why a virtual bridge dnsmasq bound to 0.0.0.0%lxcbr0:67 crashes kea-dhcp4 with EADDRINUSE inside net/ipv4/udp.c, comparing AF_PACKET SOCK_RAW + SO_ATTACH_FILTER cBPF against INADDR_ANY + SO_BINDTODEVICE, inspecting live socket bindings via binary NETLINK_SOCK_DIAG, and isolating daemons with VRFs, network namespaces, and systemd SocketBindAllow."
+description: "A Linux kernel networking deep dive into multi-daemon UDP port collisions—dissecting why a virtual bridge dnsmasq bound to 0.0.0.0%lxcbr0:67 blocks kea-dhcp4 startup with EADDRINUSE inside net/ipv4/udp.c, comparing AF_PACKET SOCK_RAW + SO_ATTACH_FILTER cBPF against INADDR_ANY + SO_BINDTODEVICE, inspecting live socket bindings via binary NETLINK_SOCK_DIAG, and isolating daemons with VRFs, network namespaces, and systemd SocketBindAllow."
 pubDate: "2026-12-06"
 updatedDate: "2026-12-06"
 heroImage: "60.jpg"
@@ -47,7 +47,7 @@ When any userspace daemon invokes `bind(fd, addr, len)` on an `AF_INET` `SOCK_DG
 |                                                                                   |
 |  1. Same network namespace? (`net_eq`) ──────────────────► YES                    |
 |  2. Same port (`hnum == 67`)? ───────────────────────────► YES                    |
-|  3. `ipv4_rcv_saddr_equal(sk, sk2, true)`?                                        |
+|  3. `inet_rcv_saddr_equal(sk, sk2, true)`?                                         |
 |     └── `sk2->sk_rcv_saddr == 0 (INADDR_ANY)` ───────────► TRUE (wildcard match!) |
 |  4. Device scope disjoint?                                                        |
 |     `(!sk2->sk_bound_dev_if || !sk->sk_bound_dev_if || dev1 == dev2)`             |
@@ -64,7 +64,7 @@ When any userspace daemon invokes `bind(fd, addr, len)` on an `AF_INET` `SOCK_DG
 
 Look closely at steps 3, 4, and 5 above—this is where Linux catches even veteran systems engineers off guard:
 
-1. **Wildcard `0.0.0.0` matches every IPv4 address (`ipv4_rcv_saddr_equal`)**: When `sk2` binds `INADDR_ANY` (`0.0.0.0`), its `sk_rcv_saddr` is `0`, so the kernel considers its receive-address predicate overlapping with **every** unicast address (`198.51.100.1`, `203.0.113.10`, etc.).
+1. **Wildcard `0.0.0.0` matches every IPv4 address (`inet_rcv_saddr_equal`)**: When `sk2` binds `INADDR_ANY` (`0.0.0.0`), its `sk_rcv_saddr` is `0`, so the kernel considers its receive-address predicate overlapping with **every** unicast address (`198.51.100.1`, `203.0.113.10`, etc.).
 2. **Device isolation requires BOTH sockets to bind a device**: Linux evaluates interface disjointness as:
    ```c
    (!sk2->sk_bound_dev_if || !sk->sk_bound_dev_if ||
@@ -75,7 +75,7 @@ Look closely at steps 3, 4, and 5 above—this is where Linux catches even veter
 
 ### Empirical Kernel `udp_lib_get_port()` Bind Matrix (Verified on Linux `7.2`)
 
-Every row below was executed directly inside an isolated network namespace (`unshare -r -n`) with dummy bridges `br0` (`192.0.2.1/24`) and `br1` (`198.51.100.1/24`):
+Every row below was executed directly inside an isolated network namespace (`unshare -r -n`) with dummy interfaces `br0` (`192.0.2.1/24`) and `br1` (`198.51.100.1/24`):
 
 | Socket A (Existing) | Socket B (New Bind) | Kernel Result | Root Mechanism |
 | :--- | :--- | :---: | :--- |
@@ -107,11 +107,11 @@ Inside Linux's `net/ipv4/udp.c` (`__udp4_lib_lookup()` / `compute_score()`):
 
 Enterprise DHCPv4 servers like **ISC Kea** avoid the `0.0.0.0:67` wildcard trap by using **two coordinated sockets per managed interface** (its Linux Packet Filter `PktFilterLPF` backend):
 
-1. **Primary Raw Socket (`AF_PACKET`, `SOCK_RAW`, `ETH_P_IP` + `SO_ATTACH_FILTER` cBPF)**:
-   Captures Layer-2 Ethernet frames directly from `dev_queue_xmit` / `__netif_receive_skb_core()` -> `packet_rcv()`—allowing Kea to read `DHCPDISCOVER` broadcasts (`255.255.255.255:67`), craft raw ARP-free unicast `DHCPOFFER` replies directly to a client's `chaddr` MAC before it owns an IP, and **never bind `0.0.0.0:67` in `udp_table`**!
+1. **Primary Raw Socket (`AF_PACKET`, `SOCK_RAW`, `ETH_P_ALL` + `SO_ATTACH_FILTER` cBPF, bound with `sll_protocol = htons(ETH_P_IP)`)**:
+   Captures Layer-2 Ethernet frames directly from `__netif_receive_skb_core()` -> `packet_rcv()`—allowing Kea to read `DHCPDISCOVER` broadcasts (`255.255.255.255:67`), craft raw ARP-free unicast `DHCPOFFER` replies directly to a client's `chaddr` MAC before it owns an IP, and **never bind `0.0.0.0:67` in `udp_table`**!
 2. **Fallback Unicast Socket (`AF_INET`, `SOCK_DGRAM`, `<iface_ip>:67`)**:
    Bound specifically to the interface's unicast IP (`198.51.100.1:67`). Why is this fallback socket essential even when `AF_PACKET` already sees every packet?
-   - **Preventing Kernel `ICMP Type 3 Code 3` (`Port Unreachable`) Storms**: Because `AF_PACKET` taps frames *before* `ip_local_deliver()` -> `udp_rcv()`, the IPv4 UDP layer still inspects unicast `DHCPREQUEST` renewals sent to `198.51.100.1:67`. If no `AF_INET` socket owns `198.51.100.1:67`, the kernel dutifully replies `ICMP Port Unreachable` to every renewing client—and `kea-dhcp4` crashes on startup if another `0.0.0.0%br0:67` daemon blocks that fallback `bind()`!
+   - **Preventing Kernel `ICMP Type 3 Code 3` (`Port Unreachable`) Storms**: Because `AF_PACKET` taps frames *before* `ip_local_deliver()` -> `udp_rcv()`, the IPv4 UDP layer still inspects unicast `DHCPREQUEST` renewals sent to `198.51.100.1:67`. If no `AF_INET` socket owns `198.51.100.1:67`, the kernel dutifully replies `ICMP Port Unreachable` to every renewing client—and `kea-dhcp4` fails to start if another `0.0.0.0%br0:67` daemon blocks that fallback `bind()`!
    - **Receiving Relayed `giaddr` Traffic**: Unicast relayed DHCP packets routed across L3 hops arrive on the fallback UDP socket cleanly.
 
 ### Crucial Security Warning: `AF_PACKET` Bypasses `nftables` `chain input`!
@@ -188,7 +188,9 @@ int main(int argc, char **argv)
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, IPPROTO_UDP, 0, 6),
 		/* [4] Load IPv4 flags+frag_off at offset 14 + 6 = 20 */
 		BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 20),
-		/* [5] Drop any IPv4 fragment (frag_off & 0x1FFF != 0) */
+		/* [5] Drop non-first IPv4 fragments (frag_off & 0x1FFF != 0); a first
+		 * fragment (MF set, offset 0) still passes — its UDP header is intact,
+		 * so the port check below still applies. */
 		BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x1fff, 4, 0),
 		/* [6] Load IPv4 IHL * 4 into X register: 4 * ([14] & 0x0f) */
 		BPF_STMT(BPF_LDX | BPF_B | BPF_MSH, 14),
@@ -246,7 +248,7 @@ Suppose a bridge interface (`br-lan`) is torn down and recreated by an operator,
 
 Why not detect that by parsing `/proc/net/udp` or shelling out to `ss`?
 
-1. **`/proc/net/udp` omits `sk_bound_dev_if` (`SO_BINDTODEVICE`)**: You literally cannot tell from `/proc/net/udp` whether a `0.0.0.0:67` socket is global or bound to `lxcbr0`, and scraping `/proc/net/udp` under thousands of sockets stalls `seq_file` spinlocks.
+1. **`/proc/net/udp` omits `sk_bound_dev_if` (`SO_BINDTODEVICE`)**: You literally cannot tell from `/proc/net/udp` whether a `0.0.0.0:67` socket is global or bound to `lxcbr0`, and scraping `/proc/net/udp` under thousands of sockets is slow, with the snapshot able to go stale mid-scan.
 2. **Spawning `ss -ulnp` inside a tight reconciler leaks fork/exec latency and breaks on locale/column shifts**.
 
 Instead, query **`NETLINK_SOCK_DIAG`** (`SOCK_DIAG_BY_FAMILY = 20`) directly over a raw Netlink socket—the exact binary kernel interface `ss` itself uses.
@@ -270,7 +272,7 @@ Instead, query **`NETLINK_SOCK_DIAG`** (`SOCK_DIAG_BY_FAMILY = 20`) directly ove
 +-----------------------------------------------------------------------------------+
 ```
 
-Because **`idiag_if`** sits directly inside `struct inet_diag_sockid` at payload offset `+40` (frame offset `+56`), a Go supervisor daemon can audit every UDP socket on the host in microseconds with zero subprocesses:
+Because **`idiag_if`** sits directly inside `struct inet_diag_sockid` at payload offset `+40` (frame offset `+56`), a Go supervisor daemon can audit every UDP socket on the host in microseconds with zero subprocesses — on one condition: the kernel needs `CONFIG_INET_DIAG` enabled. Without it, `NETLINK_SOCK_DIAG` answers `-ENOENT` and even `ss` silently falls back to parsing `/proc/net/udp`, the exact blind spot above. (Verified the hard way: a kernel built without it returns `-ENOENT` for the same byte-identical request `ss` sends.)
 - **Zero-dependency Netlink event trigger + `NETLINK_SOCK_DIAG` verify**: Subscribe to `RTMGRP_LINK | RTMGRP_IPV4_IFADDR` on `NETLINK_ROUTE`. Whenever an interface gets an address or changes `ifindex`, wait a short coalesce window (`250 ms`), dump live UDP `:67` / `:53` sockets via `NETLINK_SOCK_DIAG`, and compare against expected interface bindings (`expected[ifName] = addr`).
 - **Distinguish shadow conflicts from silent socket loss**: If a `0.0.0.0%<other_bridge>:67` entry exists, emit an immediate `WILDCARD_SHADOW_CONFLICT` diagnostic before restarting in an infinite crash loop; if an expected `<ip>:67` bind is absent while no shadow conflict exists, trigger an idempotent `dhcp4-socket-reconcile` reload!
 
@@ -284,8 +286,8 @@ You have four production-grade ways to ensure shadow helper daemons (`lxc-net` `
 - **Disable shadow `dnsmasq` services by default**: Turn off `lxc-net.service` (which unconditionally launches `dnsmasq -u lxc-dnsmasq --listen-address ...`) unless a container plugin explicitly requires it.
 - **Better yet, let `kea-dhcp4` serve `lxcbr0` / `virbr0` natively**: Configure a dedicated Kea subnet for the container bridge so **one** `AF_PACKET` + unicast daemon manages both physical VLANs and local virtual bridges under unified lease telemetry and zero port-67 contention.
 
-### Pattern 2: Linux VRF Isolation & `net.ipv4.udp_l3mdev_accept = 0`
-When you genuinely need two independent UDP `:67` or `:53` servers on the same host (for example, an out-of-band management VRF alongside a tenant data-plane VRF), bind each interface to a **Linux VRF**:
+### Pattern 2: Linux VRF Isolation — Bind *Both* Sockets to Their VRF
+When you genuinely need two independent UDP `:67` or `:53` servers on the same host (for example, an out-of-band management VRF alongside a tenant data-plane VRF), bind each interface to a **Linux VRF** — and bind each daemon's socket to its VRF device:
 
 ```bash
 ip link add vrf-oob type vrf table 100
@@ -293,9 +295,10 @@ ip link set vrf-oob up
 ip link set eth9 master vrf-oob
 ```
 
-Verify **`net.ipv4.udp_l3mdev_accept = 0`** (the Linux kernel default, verified on Linux `7.2`):
-- With `udp_l3mdev_accept = 0`, a socket bound to `0.0.0.0:67` in the default table (`sk_bound_dev_if = 0`) does **not** collide with or steal packets from an `eth9` / `vrf-oob` socket bound via `SO_BINDTODEVICE="vrf-oob"`.
-- **The `udp_l3mdev_accept = 1` Trap**: If an operator sets `net.ipv4.udp_l3mdev_accept = 1` globally so legacy daemons accept VRF traffic without VRF awareness, Linux restores cross-VRF matching inside `udp_lib_get_port()`, re-introducing `EADDRINUSE` across VRFs! Keep `udp_l3mdev_accept = 0` and isolate non-VRF-aware daemons inside `vrf exec vrf-oob ...` (which injects `SO_BINDTODEVICE` via LD_PRELOAD/cgroup).
+Two things the kernel actually enforces here, and they are different mechanisms — conflating them is the classic VRF mistake:
+
+- **Bind conflicts are decided only by the `sk_bound_dev_if` clause in `udp_lib_lport_inuse()`** (verified against the v7.2 source in §1): two wildcard sockets coexist **iff both are device-bound to different `ifindex` values**. A device-less `0.0.0.0:67` socket (`sk_bound_dev_if = 0`) in the default table **collides** with a VRF-bound socket — `udp_l3mdev_accept` never enters into `bind()` at all. So the isolation recipe is: every daemon binds its VRF device (`SO_BINDTODEVICE="vrf-oob"` / `"vrf-tenant"`), never a bare wildcard. Non-VRF-aware daemons go inside `ip vrf exec vrf-oob ...`, which attaches a cgroup-v2 BPF program that sets `SO_BINDTODEVICE` on every socket the command creates (no `LD_PRELOAD` involved — it needs a cgroup-v2 hierarchy and `CAP_BPF`).
+- **`net.ipv4.udp_l3mdev_accept` governs delivery, not binding** (default `0`, verified on Linux `7.2`): with `0`, a global socket never receives packets that arrived on a VRF slave interface; with `1`, a global socket *can* receive cross-VRF packets — traffic leaking across tenants at lookup time. Keep it `0`.
 
 ### Pattern 3: `systemd` Network Namespaces & `SocketBindAllow=` cgroup-v2 BPF (Plus the BPF-LSM Gotcha)
 For complete kernel-enforced isolation of auxiliary daemons, use `systemd` unit drop-ins combining **`PrivateNetwork=` / `NetworkNamespacePath=`** with cgroup-v2 socket-bind BPF filtering:
@@ -314,13 +317,19 @@ SocketBindAllow=ipv4:udp:67
 SocketBindAllow=ipv4:udp:53
 ```
 
-> **The BPF-LSM (`LSM_HOOK(bpf)`) Collision Pitfall**: Hardening teams increasingly deploy eBPF **BPF-LSM** (`lsm=...,bpf` kernel parameter) programs that restrict the `bpf()` syscall (`BPF_PROG_LOAD` / `BPF_LINK_CREATE`) to prevent rogue eBPF implants. If your BPF-LSM policy denies `bpf()` calls from **`systemd` (PID 1)** or container shims (**`runc` / `crun`**) without an explicit runtime allowlist, `systemd`'s **`SocketBindAllow=` / `IPAddressAllow=`** silently fails to attach `BPF_PROG_TYPE_CGROUP_SOCK_ADDR` hooks—and Kubernetes/LXC pods crash on `BPF_PROG_TYPE_CGROUP_DEVICE` attachment! Always exempt PID 1 (`systemd`) and signed container-runtime binaries inside your BPF-LSM `security_bpf` gate, and give `systemd`/containers explicit `LimitMEMLOCK=infinity` where cgroup maps require locked pages.
+> **The BPF-LSM (`LSM_HOOK(bpf)`) Collision Pitfall**: Hardening teams increasingly deploy eBPF **BPF-LSM** (`lsm=...,bpf` kernel parameter) programs that restrict the `bpf()` syscall (`BPF_PROG_LOAD` / `BPF_LINK_CREATE`) to prevent rogue eBPF implants. If your BPF-LSM policy denies `bpf()` calls from **`systemd` (PID 1)** or container shims (**`runc` / `crun`**) without an explicit runtime allowlist, `systemd`'s **`SocketBindAllow=` / `IPAddressAllow=`** cannot attach its `BPF_PROG_TYPE_CGROUP_SOCK_ADDR` hooks — the unit fails to start (the error lands in the journal, where it is easy to miss on a busy host)—and Kubernetes/LXC pods fail on `BPF_PROG_TYPE_CGROUP_DEVICE` attachment! Always exempt PID 1 (`systemd`) and signed container-runtime binaries inside your BPF-LSM `security_bpf` gate, and give `systemd`/containers explicit `LimitMEMLOCK=infinity` where cgroup maps require locked pages.
 
 ---
 
 ## 5. Verified Go Kernel Conflict Matrix & `NETLINK_SOCK_DIAG` Test Harness
 
-The complete Go test suite below (`socket_conflict_diag_test.go`) compiles cleanly under `go vet ./...` and passes `go test -race -v ./...` inside an isolated `unshare -r -n` network namespace with real Linux kernel sockets:
+The complete Go test suite below (`socket_conflict_diag_test.go`) compiles cleanly under `go vet ./...` and passes `go test -race -v ./...` inside an isolated `unshare -r -n` network namespace with real Linux kernel sockets — on a kernel with `CONFIG_INET_DIAG` enabled (see the `ENOENT` skip in the first subtest: without it, `NETLINK_SOCK_DIAG` answers `-ENOENT` and `ss` falls back to `/proc/net/udp`). Set the namespace up first:
+
+```bash
+# Inside unshare -r -n, before running the suite:
+ip link add br0 type dummy && ip addr add 192.0.2.1/24 dev br0 && ip link set br0 up
+ip link add br1 type dummy && ip addr add 198.51.100.1/24 dev br1 && ip link set br1 up
+```
 
 ```go
 package sockdiag
@@ -383,8 +392,8 @@ func DumpIPv4UDPSockets() ([]UDPSocketEntry, error) {
 	// inet_diag_req_v2 header
 	msg[16] = syscall.AF_INET
 	msg[17] = syscall.IPPROTO_UDP
-	msg[18] = 0 // idiag_ext
-	msg[19] = 0 // pad
+	msg[18] = 0                                           // idiag_ext
+	msg[19] = 0                                           // pad
 	binary.NativeEndian.PutUint32(msg[20:24], 0xFFFFFFFF) // all socket states
 
 	if err := syscall.Sendto(fd, msg, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
@@ -557,8 +566,14 @@ func TestKernelUDPLibGetPortMatrixAndSockDiag(t *testing.T) {
 		}
 
 		// Confirm NETLINK_SOCK_DIAG reports exact idiag_if and AuditPort67Bindings flags both issues.
+		// Skip (don't fail) when the kernel has no inet_diag handler
+		// (CONFIG_INET_DIAG unset): sock_diag answers -ENOENT there,
+		// and ss itself falls back to /proc/net/udp.
 		entries, err := DumpIPv4UDPSockets()
 		if err != nil {
+			if errors.Is(err, syscall.ENOENT) {
+				t.Skipf("NETLINK_SOCK_DIAG unavailable (CONFIG_INET_DIAG unset): %v", err)
+			}
 			t.Fatalf("DumpIPv4UDPSockets failed: %v", err)
 		}
 		br0Iface, _ := net.InterfaceByName("br0")
@@ -618,14 +633,14 @@ func TestKernelUDPLibGetPortMatrixAndSockDiag(t *testing.T) {
 
 | Failure Mode | Root Mechanism | Observable Symptom | Production Remediation |
 | :--- | :--- | :--- | :--- |
-| **`0.0.0.0%lxcbr0:67` Crashes `kea-dhcp4`** | Helper `dnsmasq` binds `INADDR_ANY:67` (`SO_BINDTODEVICE`); target unicast socket has `sk_bound_dev_if == 0` & `SO_REUSEADDR=0` | `kea-dhcp4` fails with `EADDRINUSE` on completely unrelated physical NICs | Disable shadow `lxc-net`/`libvirt` `dnsmasq`; serve virtual bridges from primary `kea-dhcp4` or isolate via netns |
+| **`0.0.0.0%lxcbr0:67` Blocks `kea-dhcp4` Startup** | Helper `dnsmasq` binds `INADDR_ANY:67` (`SO_BINDTODEVICE`); target unicast socket has `sk_bound_dev_if == 0` & `SO_REUSEADDR=0` | `kea-dhcp4` fails with `EADDRINUSE` on completely unrelated physical NICs | Disable shadow `lxc-net`/`libvirt` `dnsmasq`; serve virtual bridges from primary `kea-dhcp4` or isolate via netns |
 | **Unicast Renewals Trigger `ICMP Port Unreachable`** | `AF_PACKET` `SOCK_RAW` handles `DHCPDISCOVER`, but fallback `AF_INET` `<ip>:67` socket failed or dropped | Initial `DORA` works, yet `DHCPREQUEST` renewals at `T1` receive `ICMP Type 3 Code 3` | Monitor fallback UDP `:67` binds via `NETLINK_SOCK_DIAG` and reconcile on `RTM_NEWADDR` |
 | **`nftables` `input` Rules Ignored by DHCP Server** | `AF_PACKET` taps frames in `packet_rcv()` inside `__netif_receive_skb_core()` ahead of `ip_local_deliver()` | Rogue interface receives DHCP offers despite `table inet input` `udp dport 67 drop` | Restrict `AF_PACKET` daemons to explicit interface lists + cBPF `SO_ATTACH_FILTER` or drop in `XDP`/`tc`/`ingress` |
 | **Bridge Recreate Leaves Stale `ifindex`** | Virtual bridge destroyed and re-created (`ifindex` increments); `AF_PACKET` holds dead `sll_ifindex` | Daemon stays `active (running)` in `systemd`, yet stops answering DHCP on the bridge | Watch Netlink `RTM_NEWLINK` / `RTM_DELLINK` events and reload `AF_PACKET` listeners atomically |
 | **`/proc/net/udp` Blindness During Audits** | `/proc/net/udp` does not expose `sk_bound_dev_if`, hiding `SO_BINDTODEVICE` scoping | Scripts misdiagnose `0.0.0.0:67` conflicts or miss interface-bound sockets | Query **`NETLINK_SOCK_DIAG`** (`SOCK_DIAG_BY_FAMILY`) and inspect `id.idiag_if` directly |
-| **`udp_l3mdev_accept = 1` Cross-VRF Collisions** | Setting `udp_l3mdev_accept = 1` allows unbound sockets to match VRF-bound sockets in `udp_lib_get_port()` | Multi-tenant VRF DHCP/DNS instances collide with `EADDRINUSE` across VRFs | Keep `net.ipv4.udp_l3mdev_accept = 0` and bind tenant sockets cleanly per VRF/netns |
+| **`udp_l3mdev_accept = 1` Cross-VRF Traffic Leak** | Setting `udp_l3mdev_accept = 1` lets a global (device-less) socket *receive* packets that arrived on a VRF slave interface — delivery-side, not a bind conflict (`udp_lib_get_port()` never consults it) | Multi-tenant VRF DHCP/DNS traffic leaks across tenants to the wrong daemon | Keep `net.ipv4.udp_l3mdev_accept = 0` and bind every tenant socket to its VRF device (both sockets device-bound, distinct `ifindex`) |
 | **cBPF Hardcoded UDP Offset Drops IP-Option Packets** | Filter loads UDP dst port at `[34]` instead of dynamic `BPF_MSH` (`4 * ([14] & 0x0f)`) | Clients or relays emitting IPv4 options (e.g., Router Alert) silently vanish in `AF_PACKET` | Use `BPF_LDX\|BPF_B\|BPF_MSH` (`14`) + `BPF_IND` (`16`) and reject non-zero `frag_off & 0x1FFF` |
-| **BPF-LSM Breaks `systemd` `SocketBindAllow=` & `runc`** | Strict `LSM_HOOK(bpf)` denies `BPF_PROG_LOAD` / `BPF_LINK_CREATE` to PID 1 or container shims | Services with `SocketBindAllow=` or `IPAddressAllow=` fail or silently skip enforcement; pods fail cgroup setup | Allowlist PID 1 (`systemd`) and signed container runtimes inside BPF-LSM `security_bpf` policies |
+| **BPF-LSM Breaks `systemd` `SocketBindAllow=` & `runc`** | Strict `LSM_HOOK(bpf)` denies `BPF_PROG_LOAD` / `BPF_LINK_CREATE` to PID 1 or container shims | Units with `SocketBindAllow=` or `IPAddressAllow=` fail to start (error lands in the journal); pods fail cgroup setup | Allowlist PID 1 (`systemd`) and signed container runtimes inside BPF-LSM `security_bpf` policies |
 | **`SO_REUSEADDR` Silent Packet Stealing** | Two listeners both enable `SO_REUSEADDR` without disjoint `SO_BINDTODEVICE` on overlapping ranges | Unicast DHCP/DNS requests intermittently hit the wrong daemon | Prefer disjoint `SO_BINDTODEVICE` or dedicated network namespaces over `SO_REUSEADDR` hacks |
 | **Race on Hotplugged Bridge `dnsmasq --bind-interfaces`** | Bridge IP appears milliseconds after `dnsmasq` reads interfaces; `dnsmasq` still grabs `0.0.0.0:67` | Unpredictable boot-order `EADDRINUSE` race between services | Order `systemd` units cleanly (`After=sys-subsystem-net-devices-...`) or move off `dnsmasq` |
 
