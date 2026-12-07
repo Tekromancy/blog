@@ -6,7 +6,7 @@ updatedDate: "2026-12-07"
 heroImage: "61.jpg"
 tags: ["linux", "kvm", "qemu", "libvirt", "virtualization", "systemd", "security", "networking"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Teams routinely start KVM/QEMU appliances with a direct `systemd` unit calling `/usr/bin/qemu-system-x86_64` and a bare QMP Unix socket. For one or two fixed micro-VMs, raw QEMU looks wonderfully minimal—until you need `sVirt` MAC confinement, `virtlockd` disk lease protection, live NIC/disk hotplug, standardized `virt-manager` / SPICE / VNC inspection, `systemd-machined` cgroup-v2 accounting, or declarative Terraform/Kubernetes orchestration.
@@ -111,7 +111,7 @@ Because `<sysinfo type='fwcfg'>` is a first-class schema element in `domain.rng`
 
 ### Data-Plane Tuning: `vhost-net` Multiqueue, `io_uring` & Zero-Balloon Determinism
 
-- **`vhost-net` Multiqueue**: Set `<driver name='vhost' queues='4' rx_queue_size='1024' tx_queue_size='1024'/>` on `virtio` NICs, strictly clamping **`queues <= vcpu`** (QEMU aborts startup if `queues` exceeds guest vCPUs). Inside Linux guests, activate all queues with `ethtool -L <iface> combined 4`.
+- **`vhost-net` Multiqueue**: Set `<driver name='vhost' queues='4' rx_queue_size='1024' tx_queue_size='1024'/>` on `virtio` NICs, clamping **`queues <= vcpu`** as a rule: a queue pair with no vCPU to service it buys nothing — the guest driver only activates one pair per online CPU — while each extra pair still burns MSI-X vectors (`vectors = 2·queues + 2`) and host tap queues. Inside Linux guests, activate all queues with `ethtool -L <iface> combined 4`.
 - **`io_uring` Storage + Dedicated `iothreads`**: Declare `<iothreads>2</iothreads>` and set `cache='none' io='io_uring' discard='unmap' iothread='1'` on `virtio-blk` volumes to eliminate double-buffering in the host page cache.
 - **Disable Memory Ballooning on Latency-Sensitive Gateways**: Set `<memballoon model='none'/>` and add `<watchdog model='itco' action='reset'/>` so host memory pressure never steals pages from `nf_conntrack` or triggers silent VM hangs.
 
@@ -226,13 +226,13 @@ import (
 
 // RawNIC models a raw QEMU -netdev / -device virtio-net-pci pair.
 type RawNIC struct {
-	ID         string
-	Bridge     string
-	MAC        string
-	Vhost      bool
-	Queues     int
-	RxQueueSz  int
-	TxQueueSz  int
+	ID        string
+	Bridge    string
+	MAC       string
+	Vhost     bool
+	Queues    int
+	RxQueueSz int
+	TxQueueSz int
 }
 
 // RawDisk models a raw QEMU -drive / virtio-blk device.
@@ -848,7 +848,7 @@ func TestParseCompileAuditAndVirtXmlValidate(t *testing.T) {
 | **`<qemu:commandline>` `-fw_cfg` `EACCES`** | Custom CLI args bypass `virSecurityManagerSetAllLabel()` under AppArmor/SELinux `sVirt` | VM fails boot with `Permission denied` reading bootstrap JSON while taint flag is set | Replace `<qemu:commandline>` with native **`<sysinfo type='fwcfg'>`** |
 | **Guest NIC Renaming (`enp1s0` -> `enp2s0`)** | Unpinned `pc-q35` PCIe root ports shift bus indices when devices are added | Guest boots cleanly yet WAN/LAN interfaces swap or vanish from `nftables` | Pin multifunction `pcie-root-port` controllers and reserve lower buses (`0x01..0x0N`) for NICs |
 | **Dual-Writer QCOW2 Corruption** | `virsh start` executed before legacy QEMU PID closed its disk file descriptors | Filesystem journal corruption or `virtlockd` `Resource temporarily unavailable` | Enforce a `/proc/<pid>` exit barrier after QMP `system_powerdown` before `virsh start` |
-| **`vhost` Multiqueue Startup Abort** | `<driver name='vhost' queues='N'/>` configured with `N > vcpu` | QEMU refuses launch (`virtio-net` queue count exceeds vCPU count) | Clamp `queues <= vcpu` in XML compiler and set `ethtool -L` inside guest |
+| **`vhost` Multiqueue Over-Provisioning** | `<driver name='vhost' queues='N'/>` configured with `N > vcpu` | Extra queue pairs sit idle — the guest activates one pair per online CPU — while burning MSI-X vectors (`vectors = 2·queues + 2`) and host tap queues | Clamp `queues <= vcpu` in XML compiler and set `ethtool -L` inside guest |
 | **Lost UEFI `BootOrder` / NVRAM** | Migrating `pflash` guest without copying original `VARS.fd` file | VM drops into UEFI Interactive Shell (`FS0:\>`) after cutover | Copy `VARS.fd` to `/var/lib/libvirt/qemu/nvram/` and reference it in `<nvram>` |
 | **`libvirt-qemu` DAC Directory `EACCES`** | Image or `fw_cfg` lives inside a `0700` `root`-owned parent folder | AppArmor allows path yet kernel DAC blocks `libvirt-qemu` UID traversal | Place assets under `/var/lib/libvirt/` or grant `o+x` traversal on parent dirs |
 | **Balloon Memory Starvation on Routers** | Host memory pressure triggers `virtio-balloon` deflation on edge firewall VM | Sudden `nf_conntrack` drops or OOM kills inside virtual router | Explicitly disable ballooning via **`<memballoon model='none'/>`** |
