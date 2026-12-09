@@ -6,13 +6,13 @@ updatedDate: "2026-12-08"
 heroImage: "62.jpg"
 tags: ["embedded", "lora", "esp32", "rf", "networking", "mesh", "c", "hardware"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Bringing up a bare-metal **`ESP32-S3` + Semtech `SX1262`** transceiver onto a narrowband Sub-GHz mesh (`910.525 MHz`, `62.5 kHz` bandwidth, `SF7`, `CR 4/5`) is a sobering hardware-engineering check. Unlike Wi-Fi or Ethernet, where a wrong assumption fails noisily with link-down counters or DHCP timeouts, a misconfigured `SX1262` returns **`SPI OK`**, drains milliamps, and sits completely deaf on the air.
 
 Even experienced systems engineers hit silent failures across six hardware and RF boundaries:
-1. **Unpowered `DIO3` TCXO & Uncalibrated `902–928 MHz` Image Rejection**: Narrow `62.5 kHz` LoRa channels drift outside receiver frequency capture the instant an unpowered or uncalibrated oscillator shifts, and the `SX1262` boots with `430–440 MHz` image-rejection defaults until `CalibrateImage(0xE1, 0xE9)` is sent.
+1. **Unpowered `DIO3` TCXO & Failed POR Image Calibration**: The `SX1262` runs its power-on calibration *before* a `DIO3`-powered TCXO is up, so with a TCXO clock source that calibration fails and image rejection is left uncalibrated until you re-run `Calibrate(0x7F)` + `CalibrateImage(0xE1, 0xE9)` after `SetDIO3AsTcxoCtrl` — a narrow `62.5 kHz` channel hears nothing until you do.
 2. **Missing `BUSY`-Pin SPI Handshake & `DIO2` RF Switch Control**: Issuing SPI opcodes while `BUSY` is `HIGH`—or forgetting `SetDIO2AsRfSwitchCtrl(1)`—silently discards commands or leaves the internal SPDT RF switch floating.
 3. **Nibble-Encoded 2-Byte Sync Words (`0x0740..0x0741`)**: Writing `0x12` or `0x34` straight into `SX1262` registers mismatches `SX127x` radios; the `SX1262` requires 2-byte nibble encoding (`0x12 -> 0x1424`, `0x34 -> 0x3444`).
 4. **Semtech Silicon Errata (`TxClampConfig` & `RxGain`)**: Without setting `0x08D8 |= 0x1E`, even mild antenna VSWR mismatch triggers an overly aggressive PA power clamp, costing `>5 dB` of TX link margin.
@@ -33,7 +33,7 @@ Because the receiver de-chirps incoming energy against a synchronized reference 
 
 $$S_{\text{dBm}} = -174 + 10\log_{10}(BW_{\text{Hz}}) + NF_{\text{dB}} + \text{SNR}_{\text{limit}}(SF)$$
 
-where $-174\text{ dBm/Hz}$ is room-temperature thermal noise ($k_B T$), $NF_{\text{dB}} \approx 4.5\text{ dB}$ for the `SX1262` LNA chain, and $\text{SNR}_{\text{limit}}$ drops from **$-7.5\text{ dB}$ at `SF7`** down to **$-20.0\text{ dB}$ at `SF12`**. Halving bandwidth from `125 kHz` to **`62.5 kHz`** lowers the thermal noise floor by **$3.01\text{ dB}$** while keeping `SF7` modulation fast—provided your `TCXO` stays frequency-locked within $\pm 2\text{ ppm}$!
+where $-174\text{ dBm/Hz}$ is room-temperature thermal noise ($k_B T$), $NF_{\text{dB}} \approx 6\text{ dB}$ for the `SX1262` in Rx boosted gain (the value that reproduces the datasheet's typical sensitivity specs: $-124\text{ dBm}$ at `SF7/125 kHz`, $-137\text{ dBm}$ at `SF12/125 kHz`), and $\text{SNR}_{\text{limit}}$ drops from **$-7.5\text{ dB}$ at `SF7`** down to **$-20.0\text{ dB}$ at `SF12`**. Halving bandwidth from `125 kHz` to **`62.5 kHz`** lowers the thermal noise floor by **$3.01\text{ dB}$** while keeping `SF7` modulation fast — and the `SX1262` tolerates $\pm 25\%$ of `BW` static frequency offset with no sensitivity loss (datasheet `FERR_L`), so $\pm 15.6\text{ kHz}$ — about $\pm 17\text{ ppm}$ at `910 MHz` — sits inside the capture window. What the `TCXO` actually buys at narrowband is stability *during* the packet: total frequency drift over the transmission must stay below `Freq_drift_max`, and `LDRO` relaxes that limit `16×` (datasheet §4.1.2)!
 
 ![Dark Cyberpunk RF Spectrum Waterfall Showing LoRa CSS Preamble Up-Chirps, Sync Down-Chirps, and Modulated Payload Symbols](/images/lora-css-chirp-waterfall-sx1262.jpg)
 *Figure 1: LoRa Chirp Spread Spectrum waterfall—four synchronized preamble up-chirps (cyan), `2.25` inverse sync down-chirps (amber), and cyclically shifted payload chirps (emerald) rising cleanly out of sub-noise crimson interference.*
@@ -49,15 +49,15 @@ $$T_{\text{packet}} = \left(n_{\text{pre}} + 4.25\right)T_{\text{sym}} + \left[8
   $$r_1 = 8.656\sqrt{\frac{D_{\text{km}}}{f_{\text{GHz}}}} = 8.656\sqrt{\frac{10}{0.910525}} = \mathbf{28.69\text{ m}}$$
   Maintaining $\ge 60\%$ clearance requires keeping trees and rooftops at least **`17.21 m`** below the line-of-sight axis (`FSPL = 111.63 dB` over `10 km`).
 
-### Verified Preset Comparison (`48-Byte` Payload, `+22 dBm` TX, `4.5 dB` NF)
+### Verified Preset Comparison (`48-Byte` Payload, `+22 dBm` TX, `6 dB` NF)
 
 All metrics below are computed directly by the Go Semtech AN1200.13 simulator in Section 5:
 
 | Preset Profile | Freq (`MHz`) | `BW` / `SF` / `CR` | $T_{\text{sym}}$ | `LDRO` Required? | `48 B` Airtime (`ms`) | RX Sensitivity (`dBm`) | Max Link Budget (`dB`) |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Narrowband Mesh (Directed)** | `910.525` | `62.5 kHz` / `SF7` / `4/5` (`pre=16`) | `2.048 ms` | No | **`211.46 ms`** | `-129.04 dBm` | `151.04 dB` |
-| **Wideband LongFast (Flood)** | `906.875` | `250 kHz` / `SF11` / `4/5` (`pre=16`) | `8.192 ms` | No | **`600.06 ms`** | `-133.02 dBm` | `155.02 dB` |
-| **Ultra-Long-Range Slow** | `906.875` | `125 kHz` / `SF12` / `4/8` (`pre=8`) | `32.768 ms` | **Yes (`DE=1`)** | **`3284.99 ms`** | `-138.53 dBm` | `160.53 dB` |
+| **Narrowband Mesh (Directed)** | `910.525` | `62.5 kHz` / `SF7` / `4/5` (`pre=16`) | `2.048 ms` | No | **`211.46 ms`** | `-127.54 dBm` | `149.54 dB` |
+| **Wideband LongFast (Flood)** | `906.875` | `250 kHz` / `SF11` / `4/5` (`pre=16`) | `8.192 ms` | No | **`600.06 ms`** | `-131.52 dBm` | `153.52 dB` |
+| **Ultra-Long-Range Slow** | `906.875` | `125 kHz` / `SF12` / `4/8` (`pre=8`) | `32.768 ms` | **Yes (`DE=1`)** | **`3284.99 ms`** | `-137.03 dBm` | `159.03 dB` |
 
 Notice the crucial engineering payoff: switching from `250 kHz / SF11` to **`62.5 kHz / SF7`** gives away just **`3.98 dB`** of sensitivity while slashing single-hop airtime by **`2.84×`** (`211.46 ms` vs. `600.06 ms`) and cutting occupied RF bandwidth by `4×`!
 
@@ -77,7 +77,7 @@ Unlike older register-mapped `SX1276` chips, the `SX1262` wraps its RF modem beh
 |    ├── `NSS` (CS)          ──► Falling edge wakes chip from `SLEEP`; frames cmd   |
 |    ├── `BUSY` (Input GPIO) ──► MUST poll LOW before EVERY SPI transaction!        |
 |    ├── `DIO1` (IRQ GPIO)   ──► `TxDone` | `RxDone` | `CrcErr` | `Timeout`         |
-|    └── `RST` (Output GPIO) ──► Active-LOW hardware reset (>= 100 us)              |
+|    └── `RST` (Output GPIO) ──► Active-LOW hardware reset (typ. 100 us)              |
 |          │                                                                        |
 |          ▼                                                                        |
 |  [ Semtech SX1262 Internal RISC Modem Core ]                                      |
@@ -96,14 +96,14 @@ Unlike older register-mapped `SX1276` chips, the `SX1262` wraps its RF modem beh
    - Boot into `SetStandby(STDBY_RC)` (`0x80, 0x00`),
    - Enable `SetDIO3AsTcxoCtrl(1.8 V = 0x02, delay = 5 ms)` (`0x97`),
    - Run `Calibrate(0x7F)` (`0x89, 0x7F`) *after* TCXO power-up so the PLL and ADC calibrate against the real oscillator,
-   - Run `CalibrateImage(0xE1, 0xE9)` (`0x98, 0xE1, 0xE9`) for **`902–928 MHz`** (skipping this leaves `SX1262` image-rejection tuned for `430–440 MHz`, degrading Sub-GHz US915 sensitivity by `>15 dB`!).
+   - Run `CalibrateImage(0xE1, 0xE9)` (`0x98, 0xE1, 0xE9`) for **`902–928 MHz`** — and re-run it even though the datasheet's POR default band is already `902–928 MHz`: with a `DIO3`-powered TCXO the POR calibration runs against a dead clock and *fails* (datasheet §9.2.1), leaving image rejection uncalibrated. The datasheet quotes `54 dB` image attenuation only *with* IQ calibration.
 3. **`DIO2` vs. External GPIO RF Switch**: Many compact `SX1262` boards wire `DIO2` to control the on-board TX/RX SPDT antenna switch (`SetDIO2AsRfSwitchCtrl(0x01)`). Others (like some XIAO expansion carrier boards) invert TX/RX polarity or tie an external MCU GPIO (`RF_SW`) to power the switch/LNA. Always verify schematic switch truth tables before blaming software.
 4. **`SX1262` 2-Byte Sync-Word Nibble Encoding (`0x0740..0x0741`)**: Older `SX127x` radios take a single byte (`0x12` private, `0x34` LoRaWAN). The `SX1262` splits that byte across **two registers** (`0x0740` MSB, `0x0741` LSB) with `0x04` low-nibble padding:
    $$\text{MSB} = (\text{sw} \mathbin{\&} \text{0xF0}) \mid \text{0x04}, \qquad \text{LSB} = ((\text{sw} \mathbin{\&} \text{0x0F}) \ll 4) \mid \text{0x04}$$
    Thus `0x12` encodes to **`0x1424`**, `0x34` encodes to **`0x3444`**, and `0x2B` encodes to **`0x24B4`**. Writing raw `0x0012` causes zero packets to decode on either side.
 5. **Semtech Datasheet §15 Silicon Errata (`TxClampConfig` & `RxGain`)**:
    - **§15.2 PA Antenna Mismatch Workaround (`0x08D8`)**: Under slight antenna SWR mismatch (`VSWR ~2:1`), the `SX1262`'s over-voltage protection clamps TX output early. Reading `0x08D8` and OR-ing `0x1E` (`reg |= 0x1E`) restores full `+22 dBm` output power safely.
-   - **Boosted RX Gain (`0x08AC = 0x96`)**: Default `0x94` saves `~0.7 mA` at the cost of `~3 dB` sensitivity; writing **`0x96`** enables boosted LNA gain (must be refreshed after waking from `SLEEP` warm-start!).
+   - **Boosted RX Gain (`0x08AC = 0x96`)**: Default `0x94` saves `~0.7 mA` at the cost of `~4 dB` sensitivity (datasheet: `−133 dBm` vs `−137 dBm` at `SF12/125 kHz`); writing **`0x96`** enables boosted LNA gain (must be refreshed after waking from `SLEEP` warm-start — `0x08AC` is not in retention memory unless added per §9.6!).
    - **§15.1 `500 kHz` Modulation Fix (`0x0889`)**: When using `500 kHz` LoRa bandwidth, clear bit `2` of register `0x0889` (`&= ~(1 << 2)`); set bit `2` (`|= (1 << 2)`) for all bandwidths `<= 250 kHz`.
 6. **`ESP32-S3` Native USB-CDC (`CDCOnBoot=cdc`) Enumeration Timing**: On native USB `ESP32-S3` boards without a USB-UART bridge chip, the host USB CDC device re-enumerates after reset—causing `setup()` serial banners printed before host `DTR` attaches to vanish cleanly unless you emit periodic status heartbeats or wait briefly for `Serial`.
 
@@ -140,7 +140,7 @@ Consider a metro area with **`20` mountain/rooftop repeaters** serving mobile co
 | **20-Repeater Basin Cost (`48 B`)** | **`12,601.3 ms`** total RF airtime (`21` TX events) | **`634.4 ms`** total RF airtime (`3` directed TX events, **`19.86×` less**) |
 | **FCC Part 15.247 Compliance** | DTS mode (`BW >= 500 kHz` or `6 dB BW >= 500 kHz` / `FHSS` hop rules) | Must verify **dwell (`<= 400 ms/20s` per hop in FHSS)** or DTS power limits |
 
-> **FCC Part 15.247 Regulatory Reality Check**: Under US FCC 47 CFR §15.247, single-frequency `1 W` (`+30 dBm`) DTS operation requires a minimum `6 dB` bandwidth of **`500 kHz`**; narrower `62.5–250 kHz` channels either rely on frequency-hopping spread spectrum (`FHSS`, `>= 25` or `>= 50` hopping channels with `<= 0.4 s` dwell per 10/20 s window depending on bandwidth) or drop down to lower Part 15.249 field-strength limits (`~ -1.2 dBm` EIRP) when operating fixed on a single `910.525 MHz` frequency. Always match TX power and channel hopping to your license class (Part 15 vs. Part 97 Amateur)!
+> **FCC Part 15.247 Regulatory Reality Check**: Under US FCC 47 CFR §15.247, single-frequency `1 W` (`+30 dBm`) DTS operation requires a minimum `6 dB` bandwidth of **`500 kHz`**; narrower `62.5–250 kHz` channels either rely on frequency-hopping spread spectrum (`FHSS`, `>= 25` or `>= 50` hopping channels with `<= 0.4 s` dwell per 10 s or 20 s window respectively — the window follows the channel count) or drop down to lower Part 15.249 field-strength limits (`~ -1.2 dBm` EIRP) when operating fixed on a single `910.525 MHz` frequency. Always match TX power and channel hopping to your license class (Part 15 vs. Part 97 Amateur)!
 
 ---
 
@@ -415,7 +415,7 @@ type ModemParams struct {
 	PreambleSyms  int     // typically 8..16
 	ExplicitHdr   bool
 	CRC           bool
-	NoiseFigureDB float64 // SX1262 typ ~4.5 dB
+	NoiseFigureDB float64 // SX1262 typ ~6 dB (Rx boosted gain; reproduces datasheet sensitivity specs)
 	TxPowerDBm    float64 // up to +22 dBm on SX1262
 }
 
@@ -506,17 +506,17 @@ func TestLoRaCSSPhysicsAndMeshPresets(t *testing.T) {
 	narrow := ModemParams{
 		Name: "Narrowband-MeshCore-SF7-62k5", FreqMHz: 910.525, BandwidthHz: 62500,
 		SF: 7, CodingRate: 1, PreambleSyms: 16, ExplicitHdr: true, CRC: true,
-		NoiseFigureDB: 4.5, TxPowerDBm: 22.0,
+		NoiseFigureDB: 6.0, TxPowerDBm: 22.0,
 	}
 	wideLongFast := ModemParams{
 		Name: "Wideband-LongFast-SF11-250k", FreqMHz: 906.875, BandwidthHz: 250000,
 		SF: 11, CodingRate: 1, PreambleSyms: 16, ExplicitHdr: true, CRC: true,
-		NoiseFigureDB: 4.5, TxPowerDBm: 22.0,
+		NoiseFigureDB: 6.0, TxPowerDBm: 22.0,
 	}
 	ultraSlow := ModemParams{
 		Name: "UltraSlow-SF12-125k", FreqMHz: 906.875, BandwidthHz: 125000,
 		SF: 12, CodingRate: 4, PreambleSyms: 8, ExplicitHdr: true, CRC: true,
-		NoiseFigureDB: 4.5, TxPowerDBm: 22.0,
+		NoiseFigureDB: 6.0, TxPowerDBm: 22.0,
 	}
 
 	if RequiresLDRO(7, 62500) || RequiresLDRO(11, 250000) || !RequiresLDRO(12, 125000) {
@@ -564,12 +564,12 @@ func TestLoRaCSSPhysicsAndMeshPresets(t *testing.T) {
 | Failure Mode | Root Mechanism | Observable Symptom | Production Remediation |
 | :--- | :--- | :--- | :--- |
 | **Zero Packets at `62.5 kHz` (`SPI OK`)** | `SetDIO3AsTcxoCtrl` omitted or unpowered TCXO on `DIO3` | `SX1262` initializes over SPI cleanly yet fails RX/TX on narrowband channels | Power `1.8 V` TCXO via `SetDIO3AsTcxoCtrl` and run `Calibrate(0x7F)` afterwards |
-| **`>15 dB` Sub-GHz Deafness** | Missing `CalibrateImage(0xE1, 0xE9)` leaves `430–440 MHz` image rejection | Only hears transmitters sitting within a few meters | Run `CalibrateImage(0xE1, 0xE9)` explicitly for `902–928 MHz` |
+| **Uncalibrated Image Rejection** | POR calibration fails with a `DIO3`-powered TCXO (clock dead at POR), so `CalibrateImage` never ran for `902–928 MHz` | Only very strong nearby transmitters heard; image interference folds into the wanted channel | Re-run `Calibrate(0x7F)` + `CalibrateImage(0xE1, 0xE9)` after `SetDIO3AsTcxoCtrl` |
 | **1-Byte Sync-Word Mismatch** | Raw `0x12`/`0x34` written straight to `0x0740` instead of nibble-encoded word | Same `SF`/`BW`/`Freq` yet zero `RxDone` interrupts against compatible nodes | Encode sync words as `0x1424` (`0x12`), `0x3444` (`0x34`), or `0x24B4` (`0x2B`) |
 | **Early PA Clamp on Mild VSWR** | `TxClampConfig` (`0x08D8`) unpatched (Semtech DS.SX1261-2 §15.2) | Actual radiated TX power collapses `5+ dB` below `+22 dBm` on portable whips | Patch `reg[0x08D8] |= 0x1E` during radio initialization |
 | **Dropped Commands During Init** | SPI writes issued while `BUSY` GPIO is still `HIGH` | Intermittent `SetRfFrequency` or `SetModulationParams` failures | Spin-poll `BUSY == LOW` with timeout before *every* `NSS` assertion |
 | **`LDRO` Symbol Slips at `SF11/SF12`** | `T_sym >= 16.38 ms` with `LDRO = 0` (`SF11/125k` or `SF12/125k`) | Long packets fail CRC despite strong RSSI (`-85 dBm`) | Enable `LDRO = 1` automatically whenever $2^{SF}/BW \ge 16.38\text{ ms}$ |
-| **`RxGain` Lost After `SLEEP`** | `0x08AC = 0x96` boosted RX gain is non-retained across sleep warm-start | Node hears cleanly after boot, loses `3 dB` sensitivity after first sleep cycle | Re-write `0x08AC = 0x96` on every wake from `SetSleep` |
+| **`RxGain` Lost After `SLEEP`** | `0x08AC = 0x96` boosted RX gain is non-retained across sleep warm-start | Node hears cleanly after boot, loses `~4 dB` sensitivity after first sleep cycle | Re-write `0x08AC = 0x96` on every wake from `SetSleep` |
 | **RF Switch Left Floating (`RX/TX Dead`)** | `SetDIO2AsRfSwitchCtrl(1)` omitted (or external RF switch pin left unconfigured) | RSSI reads noise floor `-120 dBm`; TX draws PA current with near-zero output | Verify board schematic: enable `DIO2` switch control or drive external switch GPIO |
 | **Missing `ESP32-S3` Boot Banner** | Native USB-CDC (`CDCOnBoot=cdc`) drops output before host DTR attaches | Serial monitor opens to blank screen even though firmware is running | Add periodic `loop()` heartbeat or brief `DTR` wait bounded by timeout |
 | **Urban Channel Saturation** | Dozens of client nodes set to flood-relay on `SF11 / 250 kHz` | `>30%` channel busy (`CAD`), frequent packet drops & ACK timeouts | Disable client relaying; move rooftop backbone to `62.5 kHz / SF7` directed paths |
