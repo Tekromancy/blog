@@ -6,7 +6,7 @@ updatedDate: "2026-12-06"
 heroImage: "60.jpg"
 tags: ["linux", "networking", "kernel", "ebpf", "dhcp", "sockets", "netlink", "systemd"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 You enable an isolated container bridge (`lxcbr0` or `virbr0`) on a Linux router, verify that its helper `dnsmasq` was launched with `--bind-interfaces --listen-address 192.0.2.1 --interface=lxcbr0`, and assume it is strictly quarantined inside its virtual subnet.
