@@ -6,7 +6,7 @@ updatedDate: "2026-12-10"
 heroImage: "64.jpg"
 tags: ["linux", "networking", "wireguard", "tailscale", "golang", "gvisor", "systems-engineering", "security"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 If your daily workflow spans a primary production organization, a staging enclave, an isolated hardware lab, and an external partner fleet, sooner or later you hit an annoying mathematical brick wall in Tailscale and WireGuard overlay networking: **Linux's default network namespace assumes one host owns one mesh identity at a time.**
@@ -41,8 +41,9 @@ $ ip route show table 52 | head -n 6
 100.64.0.12 dev tailscale0 scope link
 100.74.19.44 dev tailscale0 scope link
 100.64.0.0/10 dev tailscale0 scope link
-throw 100.64.0.0/10
 ```
+
+(`throw` routes appear in table `52` only when the host advertises local subnet routes — they let LAN traffic fall through to the main table instead of entering the tunnel.)
 
 Three structural invariants make sharing `init_net` across multiple tailnets break down cleanly into failure:
 
@@ -177,7 +178,7 @@ func (s *Server) Dial(ctx context.Context, network, address string) (net.Conn, e
 
 Defining a single one-method `TailnetDialer` interface lets live `*tsnet.Server` nodes plug directly into our router with zero wrapper structs—while letting our unit and race tests substitute deterministic in-memory `net.Pipe()` dialers without contacting external coordination servers!
 
-Here is the complete, race-verified multiplexer implementation and test suite (`go vet ./... && go test -race -v ./...`):
+Here is the complete multiplexer implementation:
 
 ```go
 package tailnetmux
@@ -640,7 +641,7 @@ Running multiple customer or infrastructure tailnets inside one binary demands c
 
 1. **Bind Exclusively to Loopback (`127.0.0.1:10555`)**: `DualProtocolMux` intentionally implements unauthenticated SOCKS5 (`0x00` NO AUTH) and `HTTP CONNECT` for local tooling ergonomics. Binding `0.0.0.0:10555` or a primary tailnet IP turns your laptop into an open pivoting router bridging arbitrary networks across tailnet trust boundaries. Validate at startup that `ListenAddr` parses as loopback before calling `net.Listen`.
 2. **Scoped ACL Tags for Mux Nodes**: Enroll workstation `tsnet` profiles as ephemeral or low-privilege client-only tags (`tag:workstation-mux`) governed by strict `src -> dst` Tailscale ACLs (`autogroup:member` or explicit service ports like `443`, `5432`, `22`). Never expose `tsnet.Server.Listen()` ingress listeners on an unprivileged proxy daemon unless explicitly audited.
-3. **Interactive Auth vs Reusable Keys**: Pass `AuthKey` via short-lived environment variables only during initial node enrollment (or omit `AuthKey` entirely and log the interactive Tailscale SSO URL from `srv.CertDomains()` / `UserLogf` on first boot). Once initialized in `StateDir`, revoke or let the pre-auth key expire—`tsnet` continues authenticating with its node keypair stored in `0700` state files.
+3. **Interactive Auth vs Reusable Keys**: Pass `AuthKey` via short-lived environment variables only during initial node enrollment (or omit `AuthKey` entirely and follow the interactive Tailscale SSO URL printed to `UserLogf` on first boot; `srv.CertDomains()` separately lists the MagicDNS domains eligible for TLS certificates). Once initialized in `StateDir`, revoke or let the pre-auth key expire—`tsnet` continues authenticating with its node keypair stored in `0700` state files.
 4. **No Cross-Tenant L3 Forwarding**: Unlike Linux kernel routing where accidentally enabling `net.ipv4.ip_forward = 1` turns a dual-homed workstation into an unintended packet bridge between `tailscale0` and another subnet, separate `gVisor netstack` instances have **zero shared L2/L3 bridge**. A packet arriving on Tailnet A has no socket or IP path into Tailnet B inside `tsnet`. The remaining blast radius is strictly local process compromise under `UID 1000`—at which point an attacker can already read your `~/.ssh` keys anyway.
 
 ---
