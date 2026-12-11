@@ -6,7 +6,7 @@ updatedDate: "2026-12-09"
 heroImage: "63.jpg"
 tags: ["linux", "haproxy", "tls", "networking", "security", "proxy-protocol", "sockets", "acme"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 You point `openssl s_client` at a newly provisioned subdomain on port 443:
@@ -63,8 +63,9 @@ Running a single `frontend` with `mode tcp` on public `:443` lets HAProxy inspec
 |  (End-to-End mTLS / SHA-256 SPKI Pinning Intact!)      (`accept-proxy strict-sni`)|
 |                                                                      │            |
 |                                                                      ▼            |
-|                                                        `crt-list /etc/haproxy/    |
-|                                                         certs.list` -> HTTP/2     |
+|                                                        `crt-list`                 |
+|                                                        /etc/haproxy/crt-list.cfg  |
+|                                                        -> HTTP/2                  |
 |                                                                                   |
 +-----------------------------------------------------------------------------------+
 ```
@@ -75,7 +76,7 @@ Running a single `frontend` with `mode tcp` on public `:443` lets HAProxy inspec
 ### Why `strict-sni` and `crt-list` Stop Wrong-Certificate Leaks Cold
 
 Without `strict-sni` on `bind`:
-- If a client sends `SNI = portal.example.com` and HAProxy lacks a matching certificate (or only holds `CN=example.com`), HAProxy **silently falls back to the first loaded certificate in alphabetical/config order**, producing the classic `CN=example.com` mismatch on `portal.example.com`.
+- If a client sends `SNI = portal.example.com` and HAProxy lacks a matching certificate (or only holds `CN=example.com`), HAProxy **silently falls back to the first declared certificate (config order)**, producing the classic `CN=example.com` mismatch on `portal.example.com`.
 - Even wildcard certificates trap operators: per **RFC 6125 / CA/B Forum Baseline Requirements**, `*.example.com` matches **`portal.example.com`** and **`api.example.com`**, yet **does NOT match the apex `example.com`** (unless explicitly listed in `Subject Alternative Name`) and **does NOT match multi-label `a.b.example.com`**.
 
 Enabling **`strict-sni`** forces HAProxy to **abort the TLS handshake (`unrecognized_name` alert)** whenever no certificate in `crt-list` explicitly matches the client's SNI—turning silent wrong-cert leakage into an immediate, diagnosable failure!
@@ -93,7 +94,7 @@ global
     stats socket /run/haproxy/admin.sock mode 660 level admin expose-fd listeners
     stats timeout 30s
     ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
-    ssl-default-bind-options prefer-client-ciphers ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-bind-options prefer-client-ciphers ssl-min-ver TLSv1.3 no-tls-tickets  # no-tls-tickets only bites at TLS <=1.2; inert at a TLSv1.3 floor, kept as defense-in-depth
 
 defaults
     log     global
@@ -201,6 +202,8 @@ Because when an old HAProxy worker closes its `:443` socket right as a new worke
 Passing **`stats socket /run/haproxy/admin.sock ... expose-fd listeners`** alongside HAProxy's `-x /run/haproxy/admin.sock` flag fixes this at the Linux VFS/socket layer via **`sendmsg()` + `SCM_RIGHTS`**:
 1. The new HAProxy worker connects to the old worker's admin socket, retrieves every bound listening FD (`:80`, `:443`, `abns@https_term`) over `AF_UNIX` `SCM_RIGHTS`, and binds directly to the exact underlying `struct socket` / `sk_ack_backlog`.
 2. Even while old worker connections drain, **zero queued `SYN` or established backlog sockets are ever torn down**.
+
+One scope note, straight from the HAProxy 2.7 configuration manual: in master-worker mode (`-Ws`, the stock Debian service default), the master already passes listeners to new workers over internal socketpairs, so `expose-fd listeners`/`-x` is not required there — the `-x` path above is what saves `daemon`-mode (`-sf`) reloads, which is the mode this config uses.
 
 ### Verified C `SCM_RIGHTS` Listener Handoff Proof (`scm_rights_reload.c`)
 
@@ -770,6 +773,7 @@ func TestLiveClientHelloSNIProxyV2SPKIAndAudit(t *testing.T) {
 | **SPKI Pin Breaks After ACME Renewal** | Client pinned leaf X.509 certificate fingerprint instead of SPKI SHA-256 hash | Federated peer links fail cleanly on day 60–90 after Let's Encrypt renew | Pin **SPKI SHA-256** + reuse keypair (or ship primary + backup SPKI pins) |
 | **Non-Atomic Cert Write Breaks Reloads** | Writing `.key` and `.crt` separately leaves HAProxy reading half-updated `.pem` | Reload fails with `inconsistencies between private key and certificate` | Use atomic `set ssl cert` + `commit ssl cert` via Runtime API (or atomic `rename`) |
 | **`TPROXY` Return-Path Asymmetry** | Backend replies directly to client IP instead of routing back through HAProxy | SYN-ACK leaves backend directly; handshake stalls completely | Use `PPv2` over `abns@` where supported, or enforce symmetric `TPROXY` gateway routing |
+| **Silent Logs Under `chroot`** | `log /dev/log` resolves inside the jail, so the host syslog socket is invisible to the worker | Zero HAProxy logs despite a valid config and a running process | Point rsyslog at the jail (`$AddUnixListenSocket /var/lib/haproxy/dev/log`) or log to UDP `127.0.0.1:514` |
 
 ---
 
