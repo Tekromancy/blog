@@ -63,6 +63,7 @@ import image61 from "../assets/blog/61.jpg";
 import image62 from "../assets/blog/62.jpg";
 import image63 from "../assets/blog/63.jpg";
 import image64 from "../assets/blog/64.jpg";
+import image65 from "../assets/blog/65.jpg";
 import talosBareMetal from "../assets/blog/talos-bare-metal.jpg";
 import type { ImageMetadata } from "astro";
 
@@ -132,6 +133,7 @@ export const blogImages: Record<string, ImageMetadata> = {
 	"62.jpg": image62,
 	"63.jpg": image63,
 	"64.jpg": image64,
+	"65.jpg": image65,
 	"talos-bare-metal.jpg": talosBareMetal,
 };
 
