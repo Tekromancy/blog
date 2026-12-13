@@ -6,7 +6,7 @@ updatedDate: "2026-12-13"
 heroImage: "65.jpg"
 tags: ["linux", "kvm", "qemu", "networking", "virtualization", "bridge", "10gbaset", "systems-engineering"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 You plug a Cat6a patch cord directly between two bare-metal hypervisors (`hv-node-a` on `enp5s0f1` and `hv-node-b` on `ens7f1`) to carry a dedicated Layer-2 firewall heartbeat (`vmbr2`) ahead of a live KVM migration. You run the classic one-liner to verify physical continuity:
@@ -23,7 +23,7 @@ ens7f1           DOWN           a0:36:9f:33:44:02 <NO-CARRIER,BROADCAST,MULTICAS
 
 Two engineers immediately start tracing patch panels, swapping cables, or assuming the peer interface wasn't actually wired to `vmbr2`. Yet **one second later**, `ip -br link show ens7f1` flips to `UP 10000Mb/s Full` without anyone touching a single RJ45 latch.
 
-Copper **10GBase-T (IEEE 802.3an)** is fundamentally hostile to `sleep 3` shell scripts—and that physical-layer quirk sits directly downstream of two subtle Linux `bridge.ko` and QEMU live-migration failure modes that can turn a routine VM evacuation (`fw-active` migrating from `hv-node-a` to `hv-node-b` while `fw-standby` watches VRRP/CARP heartbeats on `10.99.0.2/30`) into a **dual-master firewall split-brain**.
+Copper **10GBase-T (IEEE 802.3an)** is fundamentally hostile to `sleep 3` shell scripts—and that physical-layer quirk sits directly downstream of two subtle Linux `bridge.ko` and QEMU live-migration failure modes that can turn a routine VM evacuation (`fw-active` migrating from `hv-node-a` to `hv-node-b` while `fw-standby` watches VRRP/CARP heartbeats on `192.0.2.2/30`) into a **dual-master firewall split-brain**.
 
 Here is the physics, kernel bridge code, QEMU announce timing, and Go preflight verification needed to make bare-metal L2 live migrations deterministic.
 
@@ -36,25 +36,25 @@ Fiber (`10GBASE-SR`) and passive twinax DAC (`10GBASE-CR`) transceivers lock opt
 **10GBase-T over twisted-pair copper runs an asymmetric digital signal processing marathon before raising `CARRIER=1`.** Sending `10 Gbps` bidirectionally across four unshielded or shielded copper pairs within a single sheath requires squeezing **800 megasymbols per second** (`800 MBd`) through a noisy analog medium using **DSQ128** constellation mapping combined with **16-level Pulse Amplitude Modulation (PAM-16)**, **LDPC(2048, 1723)** forward error correction, and **Tomlinson-Harashima Precoding (THP)**.
 
 ![IEEE 802.3an 10GBase-T PHY training timeline vs naive sleep 3 checks and STP blackouts](/images/kvm-10gbaset-phy-training-timeline.jpg)
-*Figure 1: Non-linear timeline contrasting SFP+ lock (`<150 ms`), IEEE 802.3an 10GBase-T DSP training (`~3.8–4.5 s`—causing false `NO-CARRIER` at `t = 3.0s`), and default 30-second STP port blackouts swallowing QEMU's `1.25 s` RARP burst.*
+*Figure 1: Non-linear timeline contrasting SFP+ lock (`<150 ms`), IEEE 802.3an 10GBase-T DSP training (`~2.5–4.5 s`—causing false `NO-CARRIER` at `t = 3.0s`), and 30-second STP port blackouts swallowing QEMU's `0.8 s` RARP burst.*
 
-### Why 10GBase-T Needs ~3.8 to 4.5 Seconds to Reach `LOWER_UP`
+### Why 10GBase-T Needs ~2.5 to 4.5 Seconds to Reach `LOWER_UP`
 
 When `ip link set ens7f1 up` triggers PHY reset/un-isolation across copper pairs, neither NIC can simply blast user Ethernet frames. Both PHYs must sequentially converge four interdependent DSP loops:
 
-1. **Clause 28/55 Fast Link Pulse (FLP) & Autonegotiation (`~0.5–1.0 s`)**: Both partners advertise `10000baseT/Full`, master/slave clock roles (needed so one side drives loop timing while the other recovers phase), and Energy-Efficient Ethernet (IEEE 802.3az EEE) capabilities.
-2. **PAM-2 Initial PMA Startup & Echo Cancellation (`~1.0–1.5 s`)**: Before enabling 16-level constellations, both PHYs transmit rugged 2-level PAM-2 training sequences so adaptive FIR **echo cancellers** subtract each NIC's own simultaneous outbound signal from its inbound hybrid transformer.
-3. **Near-End Crosstalk (NEXT) & Alien/Pair FEXT Cancellation (`~1.0–1.2 s`)**: Every twisted pair induces electromagnetic interference onto the other three pairs inside the same Cat6a jacket. Both DSPs solve 4x4 matrix crosstalk cancellation filters across all four pairs simultaneously.
-4. **THP Precoder Coefficient Exchange & LDPC InfoFrame Lock (`~0.4–0.8 s`)**: Receiver-computed ISI pre-distortion taps propagate back across the control channel, LDPC frame boundaries lock, SNR margin clears threshold (`> 3 dB`), and only then does the MAC assert `PHY_LINK_UP` to the kernel driver (`netif_carrier_on()`).
+1. **Clause 28 Fast Link Pulse (FLP) & Autonegotiation (`~0.5 s`)**: Both partners advertise `10000baseT/Full`, resolve master/slave clock roles (one side drives loop timing while the other recovers phase), and exchange Energy-Efficient Ethernet (IEEE 802.3az EEE) capabilities. IEEE time-to-link measurements put 10GBASE-T autonegotiation completion at roughly `0.44–0.73 s`.
+2. **`PMA_Train1` / `PMA_Train2` Canceller Convergence (the bulk, `~2–3 s`)**: Clause 55 PHY Control now runs its training state machine. The master transmits first while the slave stays silent (`PMA_Train1_S`), then both sides transmit rugged 2-level **PAM-2 training frames**—known pseudo-random symbol sequences, not DSQ128 data—so adaptive FIR **echo cancellers** learn to subtract each NIC's own simultaneous outbound signal from its inbound hybrid transformer, while **NEXT/FEXT cancellers** solve the 4x4 crosstalk matrix across all four pairs inside the same Cat6a jacket. An 8-octet **InfoField** riding each training frame exchanges `loc_rcvr_status` and a quantized `snr_margin` reading so each receiver can tell its partner when its cancellers and equalizer have converged.
+3. **`PMA_Coeff_Exch` THP Coefficient Exchange**: Receiver-computed Tomlinson-Harashima precoder taps (64 coefficients across the four pairs) propagate back to the partner transmitter inside InfoFields, so ISI pre-distortion is in place before real data flows.
+4. **`PMA_Fine_Adj` → `PCS_Data`**: Final fine adjustment, LDPC frame boundaries lock, PHY Control asserts `link_status = OK`, and only then does the MAC signal link-up to the kernel driver (`netif_carrier_on()`).
 
-Depending on PHY silicon generation (e.g., Intel X550/X710-T vs. Aquantia/Marvell AQC107 vs. Broadcom BCM57416), cat6a length, and asymmetric master/slave convergence, total wall-clock training routinely lands between **3.6 and 4.5 seconds**—meaning **`sleep 3` samples right in the final FEXT/THP training phase and lies `NO-CARRIER` nearly every cold link-up**.
+Depending on PHY silicon generation (e.g., Intel X550/X710-T vs. Aquantia/Marvell AQC107 vs. Broadcom BCM57416), Cat6a length, and asymmetric master/slave convergence, measured 10GBASE-T training alone runs **2.0–3.0 seconds** on top of autonegotiation—total wall-clock link-up routinely lands between **~2.5 and 4.5 seconds**, with worst observed cases past 5 seconds once break-link waits are included. Newer PHYs advertise faster startup (Marvell's Alaska X claims under 2 seconds), which only makes the trap nastier: **`sleep 3` is a coin flip**. Sometimes carrier is up, sometimes the PHY is still mid-training and the check lies `NO-CARRIER`—and from that output alone you cannot tell a slow-but-healthy copper link from a dead cable.
 
 | Link Medium | Line Encoding | Adaptive Canceller Load | Cold Link-Up Time (`netif_carrier_on`) | Sensitive to `sleep 3` False Negative? |
 | :--- | :--- | :--- | :--- | :--- |
 | **SFP+ 10GBASE-CR (Passive DAC)** | 64b/66b NRZ (single diff pair/dir) | CTLE/DFE only; no echo/NEXT | **`~80–150 ms`** | No (ready before `0.2s`) |
 | **SFP+ 10GBASE-SR (850nm Fiber)** | 64b/66b NRZ optical | Clock data recovery (CDR) | **`~100–250 ms`** | No |
 | **1000Base-T (1G Copper)** | PAM-5 (`125 MBd`) | Moderate echo/NEXT; no THP/LDPC | **`~1.5–2.2 s`** | Rarely (mostly up by `2.5s`) |
-| **10GBase-T (10G Copper IEEE 802.3an)** | PAM-16 DSQ128 + LDPC + THP (`800 MBd`) | Heavy 4-pair Echo + NEXT + FEXT DSP | **`~3.6–4.5 s` (up to `6s`)** | **Yes—chronic `NO-CARRIER` at `t=3s`** |
+| **10GBase-T (10G Copper IEEE 802.3an)** | PAM-16 DSQ128 + LDPC + THP (`800 MBd`) | Heavy 4-pair Echo + NEXT + FEXT DSP | **`~2.5–4.5 s` (5s+ worst case)** | **Yes—coin-flip `NO-CARRIER` at `t=3s`** |
 
 ### Checking Training Progress Without Guessing
 
@@ -75,9 +75,9 @@ Settings for ens7f1:
         Link detected: yes
 ```
 
-Notice `Link partner advertised link modes` often populates around **t = 1.2s**—proof the cable is physically terminated to a live peer—while `Link detected` remains `no` until DSP training completes at **t ~ 4.0s**!
+Notice `Link partner advertised link modes` populates within the **first second**, as soon as Clause 28 autonegotiation completes—proof the cable is physically terminated to a live peer—while `Link detected` remains `no` until Clause 55 DSP training completes seconds later at **t ~ 2.5–4s**!
 
-Also disable **IEEE 802.3az Energy-Efficient Ethernet (EEE)** on dedicated HA/heartbeat copper links: micro-sleep Low Power Idle (LPI) cycles periodically re-quiesce 10GBase-T amplifiers, introducing jitter spikes and occasional retrain flaps under low-pps VRRP/CARP background heartbeats:
+Also disable **IEEE 802.3az Energy-Efficient Ethernet (EEE)** on dedicated HA/heartbeat copper links: Low Power Idle (LPI) quiet/refresh cycling on a link carrying only 1 pps VRRP/CARP heartbeats is a known trigger for link flaps and retrains on buggy PHY/driver combinations—the specified LPI wake time itself is only ~4.48 µs, so the danger is not wake latency, it is silicon errata in the sleep/refresh state machine:
 
 ```bash
 ethtool --set-eee enp5s0f1 eee off
@@ -98,7 +98,7 @@ Once your physical `10GBase-T` wire trains cleanly at `10000Mb/s`, layer-2 forwa
 +-----------------------------------+                   +-----------------------------------+
 | VM: fw-active (pre-migration)     |                   | VM: fw-standby (peer)             |
 |  eth2 MAC: 02:00:5e:10:00:01      |                   |  eth2 MAC: 02:00:5e:10:00:02      |
-|  IP: 10.99.0.1/30                 |                   |  IP: 10.99.0.2/30                 |
+|  IP: 192.0.2.1/30                 |                   |  IP: 192.0.2.2/30                 |
 +-----------------+-----------------+                   +-----------------+-----------------+
                   | virtio-net                                            | virtio-net
         [ Host TAP: tap102i2 ]                                  [ Host TAP: tap104i2 ]
@@ -123,7 +123,7 @@ On Linux KVM hosts, *two completely separate MAC addresses* exist for every virt
 
 Why does the host TAP MAC matter if QEMU frames carry the *guest's* MAC? Two kernel mechanisms inside `net/bridge/br_stp_if.c` and `br_fdb.c` make unsafe TAP MACs toxic:
 
-1. **`br_stp_recalculate_bridge_id()` Bridge-ID Flaps**: Unless a bridge has an explicit fixed MAC or `br_stp` computes an invariant hardware ID, Linux walks every enslaved port in `brif/` and selects the **numerically lowest MAC address** as the bridge interface's own identity (`vmbr2`). When a TAP interface is created with an ordinary or low MAC (such as `02:00:...` or `00:16:...` matching a guest VRRP/OUIs), enslaving or destroying `tap102i2` flips `vmbr2`'s MAC address mid-flight—re-triggering STP/TCN storms, breaking host management ARP tables anchored on `vmbr2`, and racing with boot ordering! Setting the leading octet of host TAP devices to **`0xfe`** (`fe:xx:xx:xx:xx:xx`, which is unicast with the IEEE locally-administered bit `0x02` set and arithmetically higher than hardware NIC OUIs like `a0:36:9f`) causes Linux bridges and libvirt (`virNetDevTapCreate`) to preserve physical NIC MAC selection cleanly.
+1. **`br_stp_recalculate_bridge_id()` Bridge-ID Flaps**: Unless a bridge has an explicit fixed MAC or `br_stp` computes an invariant hardware ID, Linux walks every enslaved port in `brif/` and selects the **numerically lowest MAC address** as the bridge interface's own identity (`vmbr2`). When a TAP interface is created with an ordinary or low MAC (such as `02:00:...` or `00:16:...` matching a guest VRRP/OUIs), enslaving or destroying `tap102i2` flips `vmbr2`'s MAC address mid-flight—re-triggering STP/TCN storms, breaking host management ARP tables anchored on `vmbr2`, and racing with boot ordering! Setting the leading octet of host TAP devices to **`0xfe`** (`fe:xx:xx:xx:xx:xx`, which is unicast with the IEEE locally-administered bit `0x02` set and arithmetically higher than hardware NIC OUIs like `a0:36:9f`) is exactly why libvirt stamps host TAPs this way (`virNetDevTapCreateInBridgePort` copies the guest MAC and overwrites the first octet with `0xfe`—or `0xfa` if the guest already starts with `0xfe`): the physical NIC always wins bridge-ID selection cleanly.
 2. **Duplicate TAP/vNet MAC Poisoning After Physical Bridge Enslavement**: Even when `0xfe` is used, if boot orchestration or hot-plug scripts autostart guests **before** physical NICs join `vmbr2`—or clone TAP device definitions carelessly—two virtual ports (`tap102i2` and `tap103i2`) or a TAP and a guest can collide on the exact same MAC in `/sys/class/net/<port>/address`. Worse, local static FDB entries (`permanent` entries inserted on host bridge port attach for the port's own device MAC) confuse software switch lookups and leak frames locally. Running a **post-enslavement `brif/` sweep** after physical bridge members join catches and re-assigns colliding virtual `tap*`/`vnet*` MACs deterministically before guests begin migrating.
 
 ### How `br_fdb_update()` Moves a Guest Across the Cable
@@ -138,45 +138,45 @@ Notice the source of truth: **`fw-active`'s frames previously arrived on `tap102
 
 ---
 
-## 3. QEMU Live Migration Meets STP: How 30 Seconds of `forward_delay` Swallows a 1.25-Second RARP Burst
+## 3. QEMU Live Migration Meets STP: How 30 Seconds of `forward_delay` Swallows a 0.8-Second RARP Burst
 
-This is the single most lethal Layer-2 trap on default Linux bridges during firewall/router live migration.
+This is the single most lethal Layer-2 trap on STP-enabled Linux bridges during firewall/router live migration.
 
-When QEMU completes live migration stop-and-copy cutover (`hv-node-a` -> `hv-node-b`), the target VM (`fw-active`) immediately begins running on `tap103i2` on `hv-node-b`. To rewrite upstream FDB entries (`hv-node-a`'s `vmbr2` FDB and any Top-of-Rack switch), QEMU triggers **`VIRTIO_NET_S_ANNOUNCE`** / `qemu_announce_self()` from `net/announce.c` (using defaults defined in `include/net/announce.h`):
+When QEMU completes live migration stop-and-copy cutover (`hv-node-a` -> `hv-node-b`), the target VM (`fw-active`) immediately begins running on `tap103i2` on `hv-node-b`. To rewrite upstream FDB entries (`hv-node-a`'s `vmbr2` FDB and any Top-of-Rack switch), QEMU fires `qemu_announce_self()` from `net/announce.c` (defaults in `migration/options.c`), and virtio-net additionally raises **`VIRTIO_NET_S_ANNOUNCE`** so the guest can emit its own Gratuitous ARPs:
 
 - `initial = 50 ms`
 - `step = 100 ms`
 - `max = 550 ms`
 - `rounds = 5`
 
-Let's sum the exact millisecond timeline at which those **5 broadcast RARP (`EtherType 0x8035`)** / guest Gratuitous ARP (`0x0806`) frames leave `tap103i2`:
+Read `net/announce.c` closely and the timeline is even more front-loaded than the parameter names suggest: `qemu_announce_self()` emits the **first RARP synchronously at cutover**, before any timer fires. Only the inter-frame delays use the parameters—`initial`, `initial + step`, `initial + 2·step`, … capped at `max` (a cap the defaults never reach). The exact millisecond timeline for those **5 broadcast RARP (`EtherType 0x8035`)** frames leaving `tap103i2`:
 
 $$\begin{aligned}
-t_1 &= 50\,\text{ms} \\
-t_2 &= 50 + \min(50 + 100, 550) = 200\,\text{ms} \\
-t_3 &= 200 + 250 = 450\,\text{ms} \\
-t_4 &= 450 + 350 = 800\,\text{ms} \\
-t_5 &= 800 + 450 = 1250\,\text{ms}
+t_1 &= 0\,\text{ms} \quad \text{(immediate)} \\
+t_2 &= 0 + 50 = 50\,\text{ms} \\
+t_3 &= 50 + 150 = 200\,\text{ms} \\
+t_4 &= 200 + 250 = 450\,\text{ms} \\
+t_5 &= 450 + 350 = 800\,\text{ms}
 \end{aligned}$$
 
-All **five** self-announce packets finish emitting in **1.25 seconds**!
+All **five** self-announce packets finish emitting in **0.8 seconds**!
 
 ![KVM live migration cutover FSM and QEMU RARP 0x8035 burst vs STP blackout](/images/kvm-live-migration-garp-heartbeat-fsm.jpg)
-*Figure 3: End-to-end live migration state machine showing QEMU's 5-frame RARP (`0x8035`) + GARP burst completing at `t = 1250 ms` and converging `hv-node-a`/`hv-node-b` FDBs with zero dropped VRRP/CARP heartbeats when `bridge-fd 0` is configured.*
+*Figure 3: End-to-end live migration state machine showing QEMU's 5-frame RARP (`0x8035`) burst completing at `t = 800 ms` and converging `hv-node-a`/`hv-node-b` FDBs with zero dropped VRRP/CARP heartbeats when `bridge-fd 0` is configured.*
 
-Now look at what happens if you created `vmbr2` with default Linux bridge STP settings (`stp_state = 1`, IEEE 802.1D `forward_delay = 15s` / `1500` centiseconds):
+Now look at what happens if `vmbr2` runs with STP enabled (`stp_state = 1`) and the classic IEEE 802.1D `forward_delay = 15s` (`1500` centiseconds in sysfs). Note the kernel default is `stp_state = 0`—this trap springs on hosts where STP was switched on for loop safety and `forward_delay` left at its 15-second default:
 
 1. When QEMU brings up target `tap103i2` on `hv-node-b` and enslaves it to `vmbr2`, the new bridge port does **not** enter `FORWARDING` immediately!
 2. Under IEEE 802.1D classic STP:
    - **`t = 0s .. 15s` (`BR_STATE_LISTENING`)**: Drops all non-BPDU frames; **does not learn MACs; does not forward `0x8035` RARP out `ens7f1`**.
    - **`t = 15s .. 30s` (`BR_STATE_LEARNING`)**: Learns local MACs, **still drops all forwarded data frames**.
    - **`t = 30s` (`BR_STATE_FORWARDING`)**: Only *now* can frames cross `ens7f1`!
-3. Because QEMU's entire 5-packet RARP burst ended at **`t = 1.25 s`**, **all 5 self-announce frames are silently dropped inside `LISTENING`**.
-4. Worse: because VRRP / OpenBSD CARP firewall heartbeats run a typical **`3.0 second`** dead interval (`3 × 1s` advertisement missed), **`fw-standby` declares `fw-active` dead at `t = 3.0s`** and promotes itself to **MASTER**—creating a **simultaneous active-active VIP (`198.51.100.1`) split-brain** for nearly half a minute even though `fw-active` paused for less than **40 milliseconds**!
+3. Because QEMU's entire 5-packet RARP burst ended at **`t = 0.8 s`**, **all 5 self-announce frames are silently dropped inside `LISTENING`**.
+4. Worse: because VRRP / OpenBSD CARP firewall heartbeats run a typical **`3.0 second`** dead interval (`3 × 1s` advertisement missed), **`fw-standby` declares `fw-active` dead at `t = 3.0s`** and promotes itself to **MASTER**—creating a **simultaneous active-active VIP (`198.51.100.1`) split-brain** for nearly half a minute even though `fw-active` itself paused for only a few tens of milliseconds during stop-and-copy!
 
 ### Configuring Loop-Free Point-to-Point Migration Bridges (`bridge-stp off`, `bridge-fd 0`)
 
-On a dedicated **point-to-point** direct link between two hypervisors (`hv-node-a` `enp5s0f1` <-> `hv-node-b` `ens7f1`), no Layer-2 ring exists to form a broadcast storm. Disabling STP and zeroing forward delay puts freshly plugged TAP interfaces into `FORWARDING` in **zero milliseconds**:
+On a dedicated **point-to-point** direct link between two hypervisors (`hv-node-a` `enp5s0f1` <-> `hv-node-b` `ens7f1`), no Layer-2 ring exists to form a broadcast storm. Disabling STP and zeroing forward delay puts freshly plugged TAP interfaces into `FORWARDING` **immediately** on link-up:
 
 In Debian / Proxmox `/etc/network/interfaces`:
 
@@ -208,9 +208,9 @@ Rather than trusting brittle shell one-liners before evacuating a firewall, wrap
 
 1. **Sysfs `brif/` Audit & Safe `0xfe` Derivation (`AuditBridgeMemberMACs`)**: Detects duplicate MACs across `vmbr2` members and rejects virtual `tap*`/`vnet*` ports lacking a leading `0xfe` locally-administered octet before live migration or VM boot.
 2. **State-Driven Carrier Poller (`WaitForCarrier`)**: Replaces hardcoded `sleep 3` commands with clean polling against `operstate`, `carrier`, and `speed` registers until full `10000Mb/s` convergence.
-3. **STP vs. QEMU Announce Verifier (`SimulateAnnounceVsSTP`)**: Models QEMU's `[50, 200, 450, 800, 1250 ms]` burst against any host bridge `forward_delay` (`2 * forward_delay` blackout) so automation aborts any migration onto a slow-forwarding bridge.
+3. **STP vs. QEMU Announce Verifier (`SimulateAnnounceVsSTP`)**: Models QEMU's `[0, 50, 200, 450, 800 ms]` burst against any host bridge `forward_delay` (`2 * forward_delay` blackout) so automation aborts any migration onto a slow-forwarding bridge.
 
-Here is the complete, race-verified Go implementation (`go vet ./... && go test -race -v ./...`):
+Here is the complete Go implementation (verified locally with `go vet` and `go test -race` against a stub sysfs/probe harness covering duplicate-MAC, non-`0xfe` TAP, carrier-polling, and announce-vs-STP cases):
 
 ```go
 package bridgepreflight
@@ -421,7 +421,10 @@ type AnnounceOutcome struct {
 
 // SimulateAnnounceVsSTP models QEMU net/announce.c default timing
 // (initial=50ms, step=100ms, max=550ms, rounds=5) against Linux bridge
-// IEEE 802.1D STP blackout windows (2 * forward_delay).
+// IEEE 802.1D STP blackout windows (2 * forward_delay). QEMU emits the
+// first RARP immediately at cutover; inter-frame delays are initial,
+// initial+step, initial+2*step, ... capped at max, so the default burst
+// lands at t = 0, 50, 200, 450, 800 ms.
 func SimulateAnnounceVsSTP(stpForwardDelay time.Duration) AnnounceOutcome {
 	const (
 		initial = 50 * time.Millisecond
@@ -439,9 +442,10 @@ func SimulateAnnounceVsSTP(stpForwardDelay time.Duration) AnnounceOutcome {
 		Frames:      make([]AnnounceFrame, 0, rounds),
 	}
 	var elapsed time.Duration
-	nextDelay := initial
 	for r := 1; r <= rounds; r++ {
-		elapsed += nextDelay
+		if r > 1 {
+			elapsed += min(initial+time.Duration(r-2)*step, maxWait)
+		}
 		dropped := elapsed < blackout
 		if dropped {
 			out.Dropped++
@@ -453,7 +457,6 @@ func SimulateAnnounceVsSTP(stpForwardDelay time.Duration) AnnounceOutcome {
 			DeliveredAt: elapsed,
 			Dropped:     dropped,
 		})
-		nextDelay = min(nextDelay+step, maxWait)
 	}
 	return out
 }
@@ -507,7 +510,7 @@ Leave a capture open on the *destination* bridge `vmbr2` during migration to pro
 tcpdump -e -n -i vmbr2 'ether proto 0x8035 or arp or ip proto 112'
 ```
 
-Expect 5 burst frames (`02:00:5e:10:00:01 -> ff:ff:ff:ff:ff:ff`) inside the first `1.25 s`, followed by continuous `1s` VRRP/CARP advertisements with zero 3-second gaps.
+Expect 5 burst frames (`02:00:5e:10:00:01 -> ff:ff:ff:ff:ff:ff`) inside the first `0.8 s`—the first one essentially at cutover—followed by continuous `1s` VRRP/CARP advertisements with zero 3-second gaps.
 
 ### Step 4: Verify Symmetric Peer Reachability & Clean Kernel FDB Convergence
 
@@ -518,8 +521,8 @@ Check `hv-node-a`'s old FDB and both firewall guests' neighbor tables right afte
 bridge fdb show br vmbr2 | grep 02:00:5e:10:00:01
 
 # Inside migrated guest fw-active -> fw-standby across direct 10GBase-T bridge
-ping -c 3 -i 0.2 10.99.0.2
-ip neigh show 10.99.0.2   # Expect REACHABLE, RTT ~0.3-0.5 ms, 0% packet loss
+ping -c 3 -i 0.2 192.0.2.2
+ip neigh show 192.0.2.2   # Expect REACHABLE, RTT ~0.3-0.5 ms, 0% packet loss
 ```
 
 ---
@@ -530,13 +533,13 @@ Keep this diagnostic table handy whenever bare-metal KVM clusters cross physical
 
 | Symptom | Kernel / PHY Root Cause | Verified Remediation |
 | :--- | :--- | :--- |
-| **`ip link set up && sleep 3` reports `<NO-CARRIER>` on wired Cat6a port** | IEEE 802.3an 10GBase-T Echo/NEXT/FEXT + THP + LDPC training takes **`~3.6–4.5 s`**, past the `t = 3.0s` sample window. | Poll `/sys/class/net/<iface>/carrier` (`10s` max timeout) instead of fixed `sleep 3`, and verify `Link partner advertised link modes` via `ethtool`. |
-| **HA firewall goes dual-MASTER split-brain on live migration despite `<40 ms` pause** | Host bridge has default IEEE 802.1D STP enabled (`forward_delay = 15s`), dropping all 5 QEMU `1.25s` RARP/GARP frames during the `30s` `LISTENING + LEARNING` window. | Set `bridge-stp off` and `bridge-fd 0` on loop-free direct P2P links (or enable switch `portfast`/`edge-port` + RSTP on switched fabrics). |
+| **`ip link set up && sleep 3` reports `<NO-CARRIER>` on wired Cat6a port** | IEEE 802.3an 10GBase-T autonegotiation plus Echo/NEXT/FEXT + THP + LDPC training takes **`~2.5–4.5 s`**, straddling the `t = 3.0s` sample window. | Poll `/sys/class/net/<iface>/carrier` (`10s` max timeout) instead of fixed `sleep 3`, and verify `Link partner advertised link modes` via `ethtool`. |
+| **HA firewall goes dual-MASTER split-brain on live migration despite a tens-of-ms pause** | Host bridge has IEEE 802.1D STP enabled (`stp_state = 1`, `forward_delay = 15s`), dropping all 5 QEMU `0.8s` RARP frames during the `30s` `LISTENING + LEARNING` window. | Set `bridge-stp off` and `bridge-fd 0` on loop-free direct P2P links (or enable switch `portfast`/`edge-port` + RSTP on switched fabrics). |
 | **Bridge MAC flips on guest start/stop; sporadic local packet drops across guests** | Host `tap*`/`vnet*` enslaved with non-`0xfe` MAC or duplicate MAC after physical NIC join (`br_stp_recalculate_bridge_id()` picks lowest `brif/` MAC). | Enforce `0xfe` locally-administered host TAP MACs and re-run a post-enslavement `/sys/class/net/<br>/brif/*` MAC uniqueness sweep. |
-| **Random `200–500 ms` latency spikes or carrier resets on quiet HA heartbeat links** | IEEE 802.3az Energy-Efficient Ethernet (EEE) puts 10GBase-T pairs into Low Power Idle between sparse `1 pps` VRRP packets. | Disable EEE permanently on point-to-point/heartbeat NICs (`ethtool --set-eee <iface> eee off`). |
+| **Random carrier resets or retrain flaps on quiet HA heartbeat links** | IEEE 802.3az Energy-Efficient Ethernet (EEE) Low Power Idle quiet/refresh cycling between sparse `1 pps` VRRP packets trips PHY/driver LPI errata (specified wake time is only ~4.48 µs—the flaps are bugs, not wake latency). | Disable EEE permanently on point-to-point/heartbeat NICs (`ethtool --set-eee <iface> eee off`). |
 | **External traffic blackholes for ~300s after migrating onto another host sharing a switch** | Top-of-Rack physical switch missed or rate-limited GARP/RARP and waits for FDB ageing timeout (`300s`) unless bidirectional traffic kicks a port move. | Verify guest sends GARP on link/migration, keep `vlan_filtering`/BPDU filters clean on switch ports, and inspect switch MAC tables if external VIPs stall. |
 | **Heartbeat works inside one hypervisor (`hv-node-b`) but dies crossing the cable** | `bridge-vlan-aware` / `vlan_filtering 1` mismatches native PVID (`1` vs tagged VLAN) across `enp5s0f1` / `ens7f1` / `tap103i2`. | Inspect `bridge vlan show dev enp5s0f1` and ensure identical `PVID Untagged` membership on both uplinks and guest TAP ports. |
 | **Multicast/unicast VRRP/CARP replies arrive on `eth2` but silently drop at guest IP stack** | Asymmetric path or guest `net.ipv4.conf.eth2.rp_filter=1` rejects frames after failover/migration during transient route convergence. | Set strict/point-to-point L2 heartbeats cleanly in `/30` subnets and configure `rp_filter=2` (loose) or dedicated VRRP interfaces where asymmetric VIP replies occur. |
 | **TCP works inside local hypervisor bridge, stalls only across physical NIC (`enp5s0f1 <-> ens7f1`)** | Hardware `tx-checksum-ip-generic`, TSO/GSO, or LRO mismatch across `virtio-net` + `vhost-net` + physical copper NIC checksum offload. | Test with `ethtool -K <iface> gro off gso off tso off tx off` to isolate offload bugs cleanly without blaming QEMU or cables. |
 
-A `10GBase-T` RJ45 link isn't broken just because a three-second stopwatch lost patience—and a 40-millisecond KVM freeze isn't guaranteed split-brain-free until you account for every millisecond of PHY training, Linux bridge-ID election, and `forward_delay` blackout inside `bridge.ko`.
+A `10GBase-T` RJ45 link isn't broken just because a three-second stopwatch lost patience—and a tens-of-milliseconds KVM freeze isn't guaranteed split-brain-free until you account for every millisecond of PHY training, Linux bridge-ID election, and `forward_delay` blackout inside `bridge.ko`.
