@@ -8,14 +8,12 @@ import { TEKROMANCY_APPS } from "../data/apps";
 import { Icon } from "astro-icon/components";
 import BatteryRetentionCalculator from "../components/interactive/BatteryRetentionCalculator.tsx";
 import TelecomTimelineMatrix from "../components/interactive/TelecomTimelineMatrix.tsx";
-import GeodesicCompassSimulator from "../components/interactive/GeodesicCompassSimulator.tsx";
 
 const apps = TEKROMANCY_APPS;
 
 const appIcons: Record<string, string> = {
   sparetank: "tabler:battery-charging-2",
   "silent-mode-control": "tabler:phone-off",
-  coordy: "tabler:compass",
   glyphrig: "tabler:bookmarks",
 };
 
@@ -81,7 +79,7 @@ const appsJsonLd = {
 
 <Layout
   title={`Sovereign Applications & Utilities | ${SITE.title}`}
-  description="Native Android applications, zero-backend web utilities, and Tekromancy-sponsored open-source tools including SpareTank, Silent Mode Control, Coordy, and Glyphrig."
+  description="Native Android applications and Tekromancy-sponsored open-source tools including SpareTank, Silent Mode Control, and Glyphrig."
   canonicalURL={`${SITE.url}/apps`}
   jsonLd={appsJsonLd}
 >
@@ -98,7 +96,7 @@ const appsJsonLd = {
 
         <ScrollReveal client:load delay={0.15}>
           <p class="text-lg md:text-xl max-w-3xl mx-auto leading-relaxed tk-copy-secondary">
-            Native Android applications, zero-backend web tools, and Tekromancy-sponsored open-source utilities including SpareTank, Silent Mode Control, Coordy, and Glyphrig—engineered for local-first longevity and zero telemetry surveillance.
+            Native Android applications and Tekromancy-sponsored open-source utilities including SpareTank, Silent Mode Control, and Glyphrig—engineered for local-first longevity and zero telemetry surveillance.
           </p>
         </ScrollReveal>
       </header>
@@ -318,12 +316,6 @@ const appsJsonLd = {
                 {app.id === "silent-mode-control" && (
                   <div class="mt-8 pt-6 border-t" style="border-color: var(--token-color-border, #1a291f);">
                     <TelecomTimelineMatrix client:visible />
-                  </div>
-                )}
-
-                {app.id === "coordy" && (
-                  <div class="mt-8 pt-6 border-t" style="border-color: var(--token-color-border, #1a291f);">
-                    <GeodesicCompassSimulator client:visible />
                   </div>
                 )}
               </article>
