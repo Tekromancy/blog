@@ -6,7 +6,7 @@ updatedDate: "2026-12-16"
 heroImage: "69.jpg"
 tags: ["linux", "openldap", "security", "cryptography", "golang", "identity", "systems-engineering"]
 author: "Joshua Edward McLaughlin Cox"
-draft: true
+draft: false
 ---
 
 Security audits love low-hanging cryptographic upgrades—and nothing looks safer on paper than replacing `{SSHA}` (salted SHA-1) inside an LDAP directory bootstrapper with **`{SSHA512}`** (salted SHA-512 with a 32-byte random salt).
@@ -55,25 +55,26 @@ When a client issues a Simple Bind with DN and plaintext credential `cred`, Open
          +--> Scans leading "{SCHEME}" prefix -> extracts "SSHA512"
          |
          +--> Walks linked list `pw_schemes` (registered `struct pw_scheme`):
-                 |-- "{SSHA}"   [BUILT-IN] -> chk_ssha1()  (20B SHA-1 + 4..16B salt)
+                 |-- "{SSHA}"   [BUILT-IN] -> chk_ssha1()  (20B SHA-1 + salt; slapd mints 4B)
                  |-- "{SHA}"    [BUILT-IN] -> chk_sha1()
                  |-- "{SMD5}"   [BUILT-IN] -> chk_smd5()
-                 |-- "{CRYPT}"  [OPTIONAL] -> chk_crypt()  (libxcrypt crypt_r)
-                 |-- "{SSHA512}"[CONTRIB!] -> NULL unless pw-sha2.so init_module() ran!
-                 '-- "{ARGON2}" [CONTRIB!] -> NULL unless pw-argon2.so init_module() ran!
+                 |-- "{CRYPT}"  [OPTIONAL] -> chk_crypt()  (only if built --enable-crypt)
+                 |-- "{SSHA512}"[CONTRIB!] -> absent unless pw-sha2 module init ran!
+                 '-- "{ARGON2}" [MODULE]   -> absent unless argon2 module init ran!
          |
          v
-  Handler pointer == NULL (unknown/unloaded scheme)!
+  No registered scheme matches the prefix!
          |
-         '--> Returns failure -> bind_simple() emits LDAP_INVALID_CREDENTIALS (49)!
+         '--> lutil_passwd() returns LUTIL_PASSWD_ERR (-1)
+              -> simple bind fails LDAP_INVALID_CREDENTIALS (49)!
 ```
 
 ![OpenLDAP liblutil/passwd.c Scheme Registry Dispatch Anatomy](/images/slapd-liblutil-pw-sha2-module-dispatch.jpg)
-*Figure 2: Inside `liblutil/passwd.c`, core RFC 2307 `{SSHA}` is statically compiled while `{SSHA512}` and `{ARGON2}` depend on external contrib shared objects (`pw-sha2.so` / `pw-argon2.so`) loaded via `cn=module{0},cn=config`.*
+*Figure 2: Inside `liblutil/passwd.c`, core RFC 2307 `{SSHA}` is statically compiled while `{SSHA512}` (contrib `pw-sha2`) and `{ARGON2}` (core `argon2` module since OpenLDAP 2.5, contrib `pw-argon2` before that) depend on shared objects loaded via `cn=module{0},cn=config`.*
 
 ### Why Unloaded Schemes Return `49` Instead of `53` (`UNWILLING_TO_PERFORM`)
 
-Operators often ask why `slapd` doesn't return `LDAP_UNWILLING_TO_PERFORM (53)` or log *"unsupported password scheme `{SSHA512}`"* directly to the bind caller. **It's deliberate side-channel resistance:** returning a different LDAP error code for unrecognized prefixes lets unauthenticated attackers enumerate whether specific privileged DNs store `{SSHA}`, `{SSHA512}`, `{ARGON2}`, or plaintext/locked markers. `lutil_passwd()` collapses unverified hashes, wrong passwords, and unloaded scheme prefixes identically into exit status `1`, yielding `0x31` (**`49 Invalid credentials`**).
+Operators often ask why `slapd` doesn't return `LDAP_UNWILLING_TO_PERFORM (53)` or tell the bind caller *"unsupported password scheme `{SSHA512}`"*. Whatever the original intent, the effect is side-channel resistance: a distinct error code for unrecognized prefixes would let unauthenticated attackers probe whether specific privileged DNs store `{SSHA}`, `{SSHA512}`, `{ARGON2}`, or plaintext/locked markers. Instead `lutil_passwd()` collapses unverified hashes, wrong passwords, and unloaded scheme prefixes into the same `LUTIL_PASSWD_ERR` (`-1`), and the bind layer maps any password-check failure to `0x31` (**`49 Invalid credentials`**, RFC 4511 `invalidCredentials`). The distinction may still exist in server-side logs — it just never reaches the wire.
 
 ### Wire Layouts & Distribution Packaging Matrix
 
@@ -81,12 +82,12 @@ Understanding exact payload layouts explains why both formats look clean to Go y
 
 | Scheme Prefix | Hash / KDF Algorithm | Salt Size | Package Requirement (Debian / Ubuntu) | Package Requirement (Alpine / RHEL) | Safe Without Extra `olcModuleLoad`? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`{SSHA}`** | SHA-1 (`20 B` + salt) | `4–16 B` | `slapd` (built-in) | `openldap` / built-in | **Yes (universal baseline)** |
-| **`{CRYPT}`** (`$6$` / `$y$`) | SHA-512 / yescrypt via `libxcrypt` | `16 B+` | `slapd` (`--enable-crypt` compiled) | Depends on build flags (`--enable-crypt`) | Only if `crypt()` build flag + `libxcrypt` enabled |
-| **`{SSHA256}` / `{SSHA512}`** | SHA-256 / SHA-512 (`32`/`64 B` + salt) | `16–32 B` | **`slapd-contrib`** (`pw-sha2.la`) | **`openldap-passwd-sha2`** / contrib build | **No — returns Error 49 if omitted!** |
-| **`{ARGON2}`** | Memory-hard Argon2id/i/d | `16 B` | **`slapd-contrib`** (`pw-argon2.la`) | **`openldap-passwd-argon2`** / libargon2 | **No — returns Error 49 if omitted!** |
+| **`{SSHA}`** | SHA-1 (`20 B` + salt) | `4 B` minted by slapd (verify accepts any trailing salt) | `slapd` (built-in) | `openldap` / built-in | **Yes (universal baseline)** |
+| **`{CRYPT}`** (`$6$` / `$y$`) | SHA-512 / yescrypt via `crypt(3)` | format-dependent (`$6$` salt ≤ `16` chars) | `slapd` (`--enable-crypt` compiled) | Depends on build flags (`--enable-crypt`) | Only if `crypt()` build flag enabled |
+| **`{SSHA256}` / `{SSHA512}`** | SHA-256 / SHA-512 (`32`/`64 B` + salt) | `8 B` minted by `pw-sha2` (verify accepts any trailing salt; the Go writer above uses `32 B`) | `slapd` package ships `pw-sha2.la` in `/usr/lib/ldap` (contrib module, main package) | **`openldap-passwd-sha2`** on Alpine; check your RHEL-family build | **No — returns Error 49 until loaded!** |
+| **`{ARGON2}`** | Memory-hard Argon2id/i/d | `16 B` default | `slapd` package ships core `argon2` module since 2.5 (`pw-argon2` in contrib before) | **`openldap-passwd-argon2`** on Alpine | **No — returns Error 49 until loaded!** |
 
-Note that even installing `slapd-contrib` on Debian puts `/usr/lib/ldap/pw-sha2.so` and `.la` onto disk—**it does NOT register `{SSHA512}` inside a running directory until `cn=module{0},cn=config` explicitly includes `olcModuleLoad: pw-sha2.la` (on every primary AND every `syncrepl` replica!)**.
+Note that even with `/usr/lib/ldap/pw-sha2.so` and `.la` sitting on disk—**nothing registers `{SSHA512}` inside a running directory until `cn=module{0},cn=config` explicitly includes `olcModuleLoad: pw-sha2.la` (on every primary AND every `syncrepl` replica!)**. Package presence is not scheme registration; that gap is the whole trap.
 
 ---
 
@@ -99,7 +100,7 @@ Never deploy an upgraded LDAP password writer (`{SSHA512}` or `{ARGON2}`) before
 
 ### Reconciling `cn=module{0},cn=config` Before Flipping Mint Scheme
 
-If you actually ship `slapd-contrib` (`pw-sha2.la` / `pw-argon2.la`) across your base images, apply the module addition idempotently across **every** LDAP node before enabling `{SSHA512}` writes:
+If you actually ship the `pw-sha2` module across your base images, apply the module addition idempotently across **every** LDAP node before enabling `{SSHA512}` writes:
 
 ```text
 # check existing loaded modules first:
@@ -229,6 +230,14 @@ func ParseLoadedModulesLDIF(ldif string) SlapdCapabilities {
 				val = strings.TrimSpace(val[closeIdx+1:])
 			}
 		}
+		// olcModuleLoad may carry a path and module arguments
+		// (e.g. "argon2 m=65536,t=3"); keep only the module name.
+		if fields := strings.Fields(val); len(fields) > 0 {
+			val = fields[0]
+		}
+		if slash := strings.LastIndexByte(val, '/'); slash >= 0 {
+			val = val[slash+1:]
+		}
 		norm := strings.ToLower(val)
 		norm = strings.TrimSuffix(norm, ".la")
 		norm = strings.TrimSuffix(norm, ".so")
@@ -315,8 +324,10 @@ ldapsearch -LLL -Q -Y EXTERNAL -H ldapi:/// \
   -b cn=config '(objectClass=olcModuleList)' olcModulePath olcModuleLoad
 
 # 2. Verify whether slappasswd / slapd supports {SSHA512} natively or via module-load
-slappasswd -h '{SSHA512}' -s 'probe-only' 2>&1 \
-  || slappasswd -o module-path=/usr/lib/ldap -o module-load=pw-sha2 -h '{SSHA512}' -s 'probe-only'
+printf '%s' 'probe-only' > /tmp/.pw-probe
+slappasswd -h '{SSHA512}' -T /tmp/.pw-probe 2>&1 \
+  || slappasswd -o module-path=/usr/lib/ldap -o module-load=pw-sha2 -h '{SSHA512}' -T /tmp/.pw-probe
+rm -f /tmp/.pw-probe
 
 # 3. Audit prefix schemes in use without printing raw password hashes
 ldapsearch -LLL -Q -Y EXTERNAL -H ldapi:/// \
@@ -337,10 +348,10 @@ ldapwhoami -H ldapi:/// -x -D cn=replicator,ou=services,dc=example,dc=net -y /ru
 
 | Symptom | Root Cause | Hardened Remediation |
 | :--- | :--- | :--- |
-| **`ldap_bind: Invalid credentials (49)` right after upgrading `{SSHA}` -> `{SSHA512}`** | Stock `slapd` has zero `pw-sha2` module loaded, so `lutil_passwd()` rejects `{SSHA512}` with Error 49. | Install `slapd-contrib` (`pw-sha2`) + load in `cn=module{0}`, OR fall back minting to `{SSHA}` via `SelectSafeMintScheme()`. |
+| **`ldap_bind: Invalid credentials (49)` right after upgrading `{SSHA}` -> `{SSHA512}`** | Stock `slapd` has zero `pw-sha2` module loaded, so `lutil_passwd()` rejects `{SSHA512}` with Error 49. | Ship the `pw-sha2` module + load it in `cn=module{0}`, OR fall back minting to `{SSHA}` via `SelectSafeMintScheme()`. |
 | **Unit tests pass 100% in CI while production fails every bind** | Pure-Go `VerifySSHA()` tests stdlib `crypto/sha512` rather than actual target `slapd` module state. | Run an ephemeral `slapd` + `ldapwhoami` bind test inside CI integration pipelines matching target `olcModuleLoad`. |
-| **`slapd-contrib` package is installed on disk yet Error 49 persists** | `.so`/`.la` exists in `/usr/lib/ldap`, but `cn=module{0},cn=config` never ran `olcModuleLoad: pw-sha2.la`. | Query `cn=module{0}` dynamically and converge `olcModuleLoad` across every node before enabling `{SSHA512}`. |
-| **Upgraded module LDIF fails `slapd` startup on Alpine vs Debian** | Module path differs (`/usr/lib/ldap` on Debian vs `/usr/lib/openldap` on Alpine) or extension mismatch (`.la` vs `.so`). | Read existing `olcModulePath` from `cn=module{0}` instead of hardcoding distro paths in migration scripts. |
+| **Module package is installed on disk yet Error 49 persists** | `.so`/`.la` exists in the module directory, but `cn=module{0},cn=config` never ran `olcModuleLoad: pw-sha2.la`. | Query `cn=module{0}` dynamically and converge `olcModuleLoad` across every node before enabling `{SSHA512}`. |
+| **Upgraded module LDIF fails `slapd` startup on Alpine vs Debian** | Module path differs by distro (`/usr/lib/ldap` on Debian, `/usr/lib/openldap` in upstream-style layouts) or extension mismatch (`.la` vs `.so`). | Read existing `olcModulePath` from `cn=module{0}` instead of hardcoding distro paths in migration scripts. |
 | **Bootstrap skips repairing broken service accounts across restarts** | Early-return helper (`if !strings.HasPrefix(h, "{SSHA}")`) assumes trapped `{SSHA512}` is healthy. | Test live bind or explicitly treat unsupported schemes as trapped via `HealTrappedServiceHash()` and re-mint. |
 | **`{CRYPT}` (`$6$`/`$y$`) hashes work in `/etc/shadow` yet fail inside `slapd`** | `slapd` compiled without `--enable-crypt` or missing `libxcrypt` `crypt_r()` scheme registration. | Test `{CRYPT}` explicitly with `slappasswd -h '{CRYPT}'` against target OS image before relying on crypt schemes. |
 | **`ldapwhoami -y /run/secrets/pw` fails even with exact `{SSHA}` hash matching secret** | Secret file ends with a trailing newline `\n`, which `-y` includes verbatim in the bind password (or `-w` exposed secret via `/proc`). | Always write `-y` password files with `printf '%s'` (`0600`, zero trailing newline) and never pass secrets on CLI `-w`. |
