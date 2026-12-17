@@ -4,7 +4,7 @@ description: "An architectural blueprint for containing autonomous AI coding and
 pubDate: "2026-10-18"
 updatedDate: "2026-10-20"
 heroImage: "20.jpg"
-tags: ["ai-security", "linux", "ebpf", "containers", "red-teaming"]
+tags: ["ai-security", "linux", "ebpf", "containers", "red-team"]
 author: "Joshua Edward McLaughlin Cox"
 draft: false
 ---

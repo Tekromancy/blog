@@ -3,7 +3,7 @@ title: "The Paperclip Problem & Sovereign Autonomous Corporations: How Paperclip
 description: "Dissecting Nick Bostrom's Paperclip Maximizer through Joshua Gans's game-theoretic principal-agent model—and showing how paperclipai/paperclip and legitblock/legitblock solve the exact multi-agent coordination bottleneck to let anyone spin up a cryptographically governed, autonomous AI corporation from scratch."
 pubDate: 2026-10-14
 heroImage: "26.jpg"
-tags: ["AI Safety", "Autonomous Agents", "Paperclip", "Legitblock", "Game Theory", "Blockchain Governance", "Multi-Agent Systems", "Cybernetics"]
+tags: ["ai-safety", "autonomous-agents", "paperclip", "legitblock", "game-theory", "blockchain-governance", "multi-agent-systems", "cybernetics"]
 draft: false
 ---
 

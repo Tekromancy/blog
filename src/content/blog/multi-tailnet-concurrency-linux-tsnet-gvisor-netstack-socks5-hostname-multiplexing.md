@@ -4,7 +4,7 @@ description: "Why running two kernel Tailscale daemons collides in RFC 6598 rout
 pubDate: "2026-12-10"
 updatedDate: "2026-12-10"
 heroImage: "64.jpg"
-tags: ["linux", "networking", "wireguard", "tailscale", "golang", "gvisor", "systems-engineering", "security"]
+tags: ["linux", "networking", "wireguard", "tailscale", "go", "gvisor", "systems-engineering", "security"]
 author: "Joshua Edward McLaughlin Cox"
 draft: false
 ---

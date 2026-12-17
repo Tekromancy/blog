@@ -17,16 +17,25 @@ export default defineConfig({
     mdx(),
     sitemap({
       filter: (page) => {
-        const excluded = [
-          "/components",
-          "/example",
-          "/features",
-          "/landing",
-          "/theme",
-          "/tags",
-          "/author",
-        ];
-        return !excluded.some((pattern) => page.includes(pattern));
+        // Keep the sitemap to substantial pages: thin tag archives
+        // (< 5 dispatches, noindexed in src/pages/tags/[tag].astro) and
+        // one-post author profiles stay out. Keep this list in sync
+        // with the >= 5-post threshold there.
+        const indexableTags = new Set([
+          "ai-ml", "architecture", "cuda", "cryptography", "devops",
+          "ebpf", "go", "hardware", "infrastructure", "kernel",
+          "kubernetes", "linux", "llm", "networking", "nftables",
+          "open-source", "performance", "red-team", "security",
+          "storage", "sysadmin", "wireguard",
+        ]);
+        const path = new URL(page).pathname.replace(/\/$/, "") || "/";
+        if (path.startsWith("/tags/")) {
+          return indexableTags.has(decodeURIComponent(path.slice("/tags/".length)));
+        }
+        if (path.startsWith("/author/")) {
+          return path === "/author/joshua-cox";
+        }
+        return true;
       },
       serialize: (item) => {
         const url = item.url.replace(/\/$/, "");
@@ -36,6 +45,9 @@ export default defineConfig({
         } else if (url === `${SITE.url}/blog` || url === `${SITE.url}/apps`) {
           item.priority = 0.9;
           item.changefreq = "daily";
+        } else if (url.includes("/tags/")) {
+          item.priority = 0.7;
+          item.changefreq = "weekly";
         } else if (url.includes("/blog/")) {
           item.priority = 0.8;
           item.changefreq = "monthly";

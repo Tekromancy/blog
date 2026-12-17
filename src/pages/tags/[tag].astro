@@ -30,7 +30,12 @@ export async function getStaticPaths() {
 			posts: taggedPosts.sort(
 				(a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf()
 			),
-			allTags: Array.from(tagsMap.keys()).sort(),
+			// Only substantial topic hubs are promoted for indexing (see
+			// noindex below); thin tags stay reachable but unindexed.
+			popularTags: Array.from(tagsMap.entries())
+				.filter(([, tagged]) => tagged.length >= 5)
+				.sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+				.map(([name]) => name),
 		},
 	}));
 }
@@ -38,10 +43,10 @@ export async function getStaticPaths() {
 type Props = {
 	tag: string;
 	posts: CollectionEntry<"blog">[];
-	allTags: string[];
+	popularTags: string[];
 };
 
-const { tag, posts, allTags } = Astro.props;
+const { tag, posts, popularTags } = Astro.props;
 
 // Human-readable titles & descriptions for high-traffic tags
 const tagMeta: Record<string, { title: string; desc: string }> = {
@@ -84,6 +89,62 @@ const tagMeta: Record<string, { title: string; desc: string }> = {
 	apps: {
 		title: "Tekromancy Native Applications & On-Device Utilities",
 		desc: "Privacy-first software engineered for zero telemetry, hardware autonomy, and complete operational independence.",
+	},
+	kernel: {
+		title: "Linux Kernel Internals, Scheduling & Memory Management",
+		desc: "Scheduler internals, cgroups and OOM behavior, io_uring, live patching, and the kernel interfaces production systems actually depend on.",
+	},
+	performance: {
+		title: "Systems Performance Engineering & Benchmarking",
+		desc: "Measured throughput and latency work across kernels, storage, GPUs, and network paths, with the bottlenecks named rather than hand-waved.",
+	},
+	infrastructure: {
+		title: "Self-Hosted Infrastructure & Sovereign Systems",
+		desc: "Bare-metal clusters, self-hosted services, and reproducible infrastructure operated without opaque SaaS dependencies.",
+	},
+	hardware: {
+		title: "Hardware, Firmware & Platform Security",
+		desc: "TPM attestation, UEFI and boot integrity, GPU and storage hardware behavior, and the firmware layer beneath the operating system.",
+	},
+	devops: {
+		title: "DevOps, GitOps & Deployment Automation",
+		desc: "GitOps reconciliation, deployment pipelines, drift detection, and the operational discipline that keeps clusters boring.",
+	},
+	cuda: {
+		title: "CUDA, GPU Kernels & Inference Acceleration",
+		desc: "GPU kernel engineering, quantization, and inference-serving benchmarks on real accelerator hardware.",
+	},
+	cryptography: {
+		title: "Applied Cryptography & Secure Protocols",
+		desc: "Post-quantum key exchange, zero-knowledge protocols, attestation, and cryptographic designs evaluated against their threat models.",
+	},
+	nftables: {
+		title: "nftables, Linux Firewalls & Packet Filtering",
+		desc: "nftables rulesets, DNAT and routing traps, edge firewall design, and packet-path debugging on Linux gateways.",
+	},
+	"red-team": {
+		title: "Red Teaming, Adversary Emulation & Offensive Security",
+		desc: "Adversary emulation, exploitation research, and offensive techniques documented so defenders can reproduce and detect them.",
+	},
+	sysadmin: {
+		title: "Linux System Administration & Hardening",
+		desc: "Server hardening, service configuration, backup discipline, and the operational details that decide whether a box survives contact with production.",
+	},
+	"open-source": {
+		title: "Open-Source Systems & Self-Hosted Software",
+		desc: "Open-source infrastructure software evaluated, operated, and occasionally repaired in public, with source-level detail.",
+	},
+	architecture: {
+		title: "Systems Architecture & Distributed Design",
+		desc: "Architecture trade-offs for distributed, self-hosted, and security-sensitive systems, argued from mechanisms rather than slogans.",
+	},
+	wireguard: {
+		title: "WireGuard Mesh Networking & Overlay Design",
+		desc: "WireGuard and Headscale mesh topologies, DERP behavior, BGP overlays, and the failure modes of private network fabrics.",
+	},
+	go: {
+		title: "Go Systems Programming & Network Services",
+		desc: "Go daemons, network services, and concurrency patterns for infrastructure tooling that has to stay up.",
 	},
 };
 
@@ -146,7 +207,7 @@ const tagJsonLd = {
 	description={currentMeta.desc}
 	canonicalURL={canonicalUrl}
 	jsonLd={tagJsonLd}
-	noindex={true}
+	noindex={posts.length < 5}
 >
 	<Header />
 	<main
@@ -180,7 +241,7 @@ const tagJsonLd = {
 						class="text-4xl md:text-6xl font-extrabold font-mono tracking-tight mb-4 text-balance"
 						style="color: var(--token-color-text-primary, #111827);"
 					>
-						#{tag}
+						{currentMeta.title}
 					</h1>
 				</ScrollReveal>
 
@@ -194,7 +255,7 @@ const tagJsonLd = {
 				<ScrollReveal client:load delay={0.25}>
 					<div class="flex flex-wrap justify-center gap-2 mt-8 text-xs font-mono">
 						<span class="py-1 mr-2 self-center tk-copy-meta">Related clusters:</span>
-						{allTags.slice(0, 10).map((t) => (
+						{popularTags.slice(0, 10).map((t) => (
 							<a
 								href={`/tags/${encodeURIComponent(t)}`}
 								class="tk-focus-ring px-3 py-1 rounded-full border transition-all no-underline"
