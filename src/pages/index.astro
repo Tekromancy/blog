@@ -52,6 +52,12 @@ const homeJsonLd = {
 				height: 1200,
 			},
 			sameAs: [SITE.github, SITE.linkedin].filter(Boolean),
+			founder: {
+				"@type": "Person",
+				name: SITE.author,
+				url: `${SITE.url}/author/joshua-cox`,
+				sameAs: ["https://github.com/joshuacox", SITE.linkedin].filter(Boolean),
+			},
 		},
 	],
 };
