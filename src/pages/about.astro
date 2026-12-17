@@ -126,6 +126,21 @@ const aboutJsonLd = {
           </div>
         </ScrollReveal>
 
+        <ScrollReveal client:load delay={0.45}>
+          <h2>Who Writes Tekromancy</h2>
+          <p>
+            Tekromancy is written and maintained by <a href="/author/joshua-cox">Joshua Edward McLaughlin Cox</a>, a systems engineer who builds and operates the kind of infrastructure these articles dissect — Linux and Kubernetes platforms, self-hosted network services, and the <a href="https://github.com/Tekromancy/blog">open-source tooling</a> published alongside the writing. Articles grow out of systems actually built, broken, and repaired, not out of a content calendar: a dispatch exists because a mechanism was worth understanding down to the source.
+          </p>
+          <h2>How Articles Are Produced</h2>
+          <p>
+            Technical claims are checked against primary sources before publication — upstream source code, RFCs, man pages, and vendor documentation rather than secondary summaries. Where an article makes a behavioral claim about a system, the mechanism is traced in the implementation that produces it. Code samples are compiled and tested where the environment allows, and measurements are reported with their conditions. When a claim cannot be verified from primary sources, the article says so instead of presenting it as settled.
+          </p>
+          <h2>Corrections and Updates</h2>
+          <p>
+            Articles carry their publication date, and substantive revisions update the modified date shown on the page. Errors found after publication are corrected in place; the full revision history of every article is public in the <a href="https://github.com/Tekromancy/blog">site repository</a>. If you find a technical error, a stale claim, or a broken reference, <a href="/contact">send a correction</a> — specific, sourced corrections are welcome and acted on.
+          </p>
+        </ScrollReveal>
+
         <ScrollReveal client:load delay={0.5}>
           <h2>Authors &amp; Technomancers</h2>
           <div class="not-prose grid grid-cols-1 gap-5 my-6">
