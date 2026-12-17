@@ -32,6 +32,11 @@ export default defineConfig({
         if (path.startsWith("/tags/")) {
           return indexableTags.has(decodeURIComponent(path.slice("/tags/".length)));
         }
+        if (path === "/events") {
+          // Thin and currently stale (one completed meetup, one undated
+          // seasonal listing); re-include when a dated upcoming event exists.
+          return false;
+        }
         if (path.startsWith("/author/")) {
           return path === "/author/joshua-cox";
         }
