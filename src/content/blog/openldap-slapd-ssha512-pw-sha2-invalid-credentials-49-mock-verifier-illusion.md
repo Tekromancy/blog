@@ -4,7 +4,7 @@ description: "How upgrading Go LDAP password hashing from {SSHA} to {SSHA512} pa
 pubDate: "2026-12-16"
 updatedDate: "2026-12-16"
 heroImage: "69.jpg"
-tags: ["linux", "openldap", "security", "cryptography", "golang", "identity", "systems-engineering"]
+tags: ["linux", "openldap", "security", "cryptography", "go", "identity", "systems-engineering"]
 author: "Joshua Edward McLaughlin Cox"
 draft: false
 ---

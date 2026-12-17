@@ -4,7 +4,7 @@ description: "An offensive and defensive security analysis of the Model Context 
 pubDate: "2026-10-22"
 updatedDate: "2026-10-22"
 heroImage: "22.jpg"
-tags: ["ai-security", "llm", "security", "devsecops", "red-teaming"]
+tags: ["ai-security", "llm", "security", "devsecops", "red-team"]
 author: "Joshua Edward McLaughlin Cox"
 draft: false
 ---
