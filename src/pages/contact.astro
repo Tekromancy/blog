@@ -56,6 +56,17 @@ const contactJsonLd = {
         </p>
       </ScrollReveal>
 
+      <ScrollReveal client:idle delay={0.2}>
+        <div
+          id="intent-banner"
+          class="hidden mb-8 p-5 rounded-xl border font-mono text-sm"
+          style="background-color: var(--token-color-surface, #0a0f18); border-color: var(--token-color-primary, #22c55e);"
+        >
+          <div class="text-xs uppercase tracking-widest mb-1 font-bold" style="color: var(--token-color-primary, #22c55e);" id="intent-banner-label"></div>
+          <p class="leading-relaxed tk-copy-secondary" id="intent-banner-copy"></p>
+        </div>
+      </ScrollReveal>
+
       <ScrollReveal client:idle delay={0.25}>
         <ContactForm />
       </ScrollReveal>
@@ -63,3 +74,36 @@ const contactJsonLd = {
   </main>
   <Footer />
 </Layout>
+
+<script is:inline>
+  (function () {
+    function applyIntent() {
+      var intent = new URLSearchParams(window.location.search).get("intent");
+      var banner = document.getElementById("intent-banner");
+      var label = document.getElementById("intent-banner-label");
+      var copy = document.getElementById("intent-banner-copy");
+      var linkedinCta = document.querySelector('[data-telemetry-app="linkedin_direct"]');
+      if (!banner || !label || !copy) return;
+
+      if (intent === "consulting") {
+        label.textContent = "// ADVISORY INQUIRY // INFRASTRUCTURE & KUBERNETES";
+        copy.textContent = "VMware-to-KVM migrations, bare-metal Kubernetes, eBPF/XDP networking, and Linux kernel security engagements. Reach out directly on LinkedIn with your cluster scale and timeline.";
+        banner.classList.remove("hidden");
+        if (linkedinCta) linkedinCta.setAttribute("data-telemetry", "consulting_inquiry_click");
+      } else if (intent === "sponsor") {
+        label.textContent = "// SPONSORSHIP INQUIRY // DISPATCHES & DIGITAL GARDEN";
+        copy.textContent = "Sponsor Tekromancy technical deep dives or reserve a folder-targeted pin inside the Glyphrig Digital Garden. Message Joshua Cox on LinkedIn for availability and rates.";
+        banner.classList.remove("hidden");
+        if (linkedinCta) linkedinCta.setAttribute("data-telemetry", "sponsor_inquiry_click");
+      } else {
+        banner.classList.add("hidden");
+      }
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", applyIntent);
+    } else {
+      applyIntent();
+    }
+    document.addEventListener("astro:page-load", applyIntent);
+  })();
+</script>

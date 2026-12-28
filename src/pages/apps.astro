@@ -15,6 +15,7 @@ const appIcons: Record<string, string> = {
   sparetank: "tabler:battery-charging-2",
   "silent-mode-control": "tabler:phone-off",
   glyphrig: "tabler:bookmarks",
+  noctiluca: "tabler:device-watch",
 };
 
 const appsJsonLd = {
@@ -280,7 +281,7 @@ const appsJsonLd = {
                           href={app.chromeWebStoreUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          data-telemetry="app_chrome_store_click"
+                          data-telemetry="glyphrig_install_click"
                           data-telemetry-app={app.id}
                           class="tk-btn-secondary w-full !text-xs"
                         >
@@ -394,6 +395,8 @@ const appsJsonLd = {
         <div class="flex flex-wrap justify-center gap-3.5">
           <a
             href="mailto:tekromancy@googlegroups.com?subject=Tekromancy%20Beta%20Access%20Request"
+            data-telemetry="play_beta_optin_click"
+            data-telemetry-app="tekromancy_beta"
             class="tk-btn-primary !text-xs"
           >
             <Icon name="tabler:mail-forward" class="w-4 h-4" aria-hidden="true" />

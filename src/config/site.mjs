@@ -12,6 +12,7 @@ export const SITE = {
   googleAnalyticsId: "G-YBFSBJRJK8",
   googleAnalyticsPropertyId: "408486434",
   googleAdsenseClientId: "ca-pub-8973108060277483",
+  adsenseApproved: false,
   googleAppId: "554699267",
   // Web3Forms: Get your access key from https://web3forms.com
   // Leave empty to disable form submissions

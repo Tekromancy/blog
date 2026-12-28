@@ -64,20 +64,6 @@ const robotsContent = [
 <!doctype html>
 <html lang={lang}>
 	<head>
-		<!-- Google Tag Manager -->
-		<script is:inline>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
-		new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
-		j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
-		'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
-		})(window,document,'script','dataLayer','GTM-TKGX6K5');</script>
-		<!-- End Google Tag Manager -->
-		<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-K5CTCZ5X"></script>
-		<script is:inline>
-			window.dataLayer = window.dataLayer || [];
-			function gtag(){dataLayer.push(arguments);}
-			gtag('js', new Date());
-		</script>
-
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -255,10 +241,15 @@ const robotsContent = [
 
 					// Automated Global Telemetry Delegation with Value-Based Bidding (VBB)
 					var TELEMETRY_VALUE_MAP = {
+						'consulting_inquiry_click': 75.0,
+						'sponsor_inquiry_click': 60.0,
 						'app_play_store_click': 50.0,
+						'pro_upgrade_click': 45.0,
+						'play_beta_optin_click': 30.0,
 						'beta_group_click': 30.0,
-						'app_portal_click': 10.0,
+						'glyphrig_install_click': 25.0,
 						'contact_intent_click': 15.0,
+						'app_portal_click': 10.0,
 					};
 
 					document.addEventListener('click', (e) => {
@@ -290,9 +281,9 @@ const robotsContent = [
 			)
 		}
 
-		<!-- Google AdSense -->
+		<!-- Google AdSense (gated until site approval) -->
 		{
-			SITE.googleAdsenseClientId && (
+			SITE.googleAdsenseClientId && SITE.adsenseApproved ? (
 				<>
 					<link rel="preconnect" href="https://pagead2.googlesyndication.com" />
 					<link rel="dns-prefetch" href="https://pagead2.googlesyndication.com" />
@@ -303,7 +294,9 @@ const robotsContent = [
 						crossorigin="anonymous"
 					/>
 				</>
-			)
+			) : SITE.googleAdsenseClientId ? (
+				<meta name="google-adsense-account" content={SITE.googleAdsenseClientId} />
+			) : null
 		}
 
 		<!-- View Transitions -->
@@ -313,11 +306,6 @@ const robotsContent = [
 		class="min-h-screen"
 		style="background-color: var(--token-color-background, #000000); color: var(--token-color-text-primary, #111827);"
 	>
-		<!-- Google Tag Manager (noscript) -->
-		<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-TKGX6K5"
-		height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
-		<!-- End Google Tag Manager (noscript) -->
-
 		<script is:inline>
 			/**
 			 * Early Theme Initialization
