@@ -1,0 +1,89 @@
+---
+import Layout from "../layouts/Layout.astro";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import { SITE } from "../config/site.mjs";
+
+const currentMeta = {
+	title: "Pixie Patrol Privacy Policy",
+	desc: "Privacy Policy for Pixie Patrol (com.pixiepatrol.td), a Godot 4 tower defense game published by Tekromancy.",
+};
+
+const privacyJsonLd = {
+	"@context": "https://schema.org",
+	"@graph": [
+		{
+			"@type": "BreadcrumbList",
+			"itemListElement": [
+				{ "@type": "ListItem", "position": 1, "name": "Home", "item": SITE.url },
+				{ "@type": "ListItem", "position": 2, "name": "Pixie Patrol Privacy Policy", "item": `${SITE.url}/pixie-patrol-privacy` }
+			]
+		},
+		{
+			"@type": "WebPage",
+			"name": `${currentMeta.title} | ${SITE.title}`,
+			"description": currentMeta.desc,
+			"url": `${SITE.url}/pixie-patrol-privacy`,
+			"publisher": {
+				"@type": "Organization",
+				"name": SITE.title,
+				"logo": {
+					"@type": "ImageObject",
+					"url": `${SITE.url}/favicon.svg`
+				}
+			}
+		}
+	]
+};
+---
+
+<Layout
+	title={`${currentMeta.title} | ${SITE.title}`}
+	description={currentMeta.desc}
+	canonicalURL={`${SITE.url}/pixie-patrol-privacy`}
+	jsonLd={privacyJsonLd}
+>
+	<Header />
+	<main class="min-h-screen bg-black text-gray-300 py-24">
+		<div class="max-w-4xl mx-auto px-4 sm:px-6">
+			<div class="mb-12">
+				<h1 class="text-4xl md:text-5xl font-mono font-bold text-white mb-4">Pixie Patrol — Privacy Policy</h1>
+				<p class="font-mono text-[#22EE44] text-sm">Package: com.pixiepatrol.td · Last Updated: December 29, 2026</p>
+			</div>
+
+			<div class="prose prose-invert prose-green max-w-none font-sans">
+				<p>
+					Pixie Patrol (<code>com.pixiepatrol.td</code>) is an offline, local-first Godot 4 tower defense game published by Tekromancy (Joshua Edward McLaughlin Cox).
+				</p>
+
+				<h2>1. Information We Collect</h2>
+				<p>
+					Pixie Patrol does <strong>not</strong> collect, transmit, or sell any personal data off your device. There are no user accounts, no cloud tracking servers, and no background data collection.
+				</p>
+
+				<h2>2. Local Save Data</h2>
+				<p>
+					Game progress, settings, and unlocks are stored strictly in local app storage on your device. Uninstalling the app removes all local save data.
+				</p>
+
+				<h2>3. Third-Party SDKs &amp; In-App Purchases</h2>
+				<ul>
+					<li><strong>Zero Advertising SDKs:</strong> Pixie Patrol does not integrate third-party ad networks and does not access your Advertising ID.</li>
+					<li><strong>Zero Third-Party Analytics:</strong> No behavioral tracking or third-party telemetry SDKs are bundled in the game.</li>
+					<li><strong>Optional Google Play Billing:</strong> If optional in-app purchases are offered through Google Play, payment processing is handled exclusively by Google Play under Google&apos;s Privacy Policy; Pixie Patrol only receives purchase verification tokens needed to unlock content locally.</li>
+				</ul>
+
+				<h2>4. Children&apos;s Privacy</h2>
+				<p>
+					Because Pixie Patrol collects no personal information from any user, it does not knowingly collect personal data from children under 13 (or the applicable age in your jurisdiction).
+				</p>
+
+				<h2>5. Data Controller &amp; Contact</h2>
+				<p>
+					Data Controller: <strong>Tekromancy / Joshua Edward McLaughlin Cox</strong>. For privacy inquiries, contact <a href="mailto:uberthoth@gmail.com">uberthoth@gmail.com</a> or visit the <a href="/contact">Contact Page</a>.
+				</p>
+			</div>
+		</div>
+	</main>
+	<Footer />
+</Layout>
