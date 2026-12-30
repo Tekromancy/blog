@@ -5,8 +5,8 @@ import Footer from "../components/Footer.astro";
 import { SITE } from "../config/site.mjs";
 
 const currentMeta = {
-	title: "WatchTalk for Wear OS Privacy Policy",
-	desc: "Privacy Policy for WatchTalk for Wear OS (com.watchtalk.wear), a standalone self-hosted voice client published by Tekromancy.",
+	title: "WatchTalk Privacy Policy",
+	desc: "Privacy Policy for WatchTalk for Wear OS (com.watchtalk.wear) and the WatchTalk Android Companion (com.watchtalk.phone), published by Tekromancy.",
 };
 
 const privacyJsonLd = {
@@ -47,13 +47,13 @@ const privacyJsonLd = {
 	<main class="min-h-screen bg-black text-gray-300 py-24">
 		<div class="max-w-4xl mx-auto px-4 sm:px-6">
 			<div class="mb-12">
-				<h1 class="text-4xl md:text-5xl font-mono font-bold text-white mb-4">WatchTalk for Wear OS — Privacy Policy</h1>
-				<p class="font-mono text-[#22EE44] text-sm">Package: com.watchtalk.wear · Last Updated: December 29, 2026</p>
+				<h1 class="text-4xl md:text-5xl font-mono font-bold text-white mb-4">WatchTalk — Privacy Policy</h1>
+				<p class="font-mono text-[#22EE44] text-sm">Packages: com.watchtalk.wear (Wear OS) &amp; com.watchtalk.phone (Android Companion) · Last Updated: December 30, 2026</p>
 			</div>
 
 			<div class="prose prose-invert prose-green max-w-none font-sans">
 				<p>
-					WatchTalk for Wear OS (<code>com.watchtalk.wear</code>) is a standalone Wear OS voice client published by Tekromancy (Joshua Edward McLaughlin Cox) for self-hosted WatchTalk and Eluvix endpoints.
+					WatchTalk for Wear OS (<code>com.watchtalk.wear</code>) and the optional WatchTalk Android Companion (<code>com.watchtalk.phone</code>) are self-hosted voice clients published by Tekromancy (Joshua Edward McLaughlin Cox) for user-controlled WatchTalk and Eluvix endpoints.
 				</p>
 
 				<h2>1. Audio Data (<code>RECORD_AUDIO</code> &amp; <code>FOREGROUND_SERVICE_MICROPHONE</code>)</h2>
@@ -68,6 +68,9 @@ const privacyJsonLd = {
 				<h2>2. Authentication &amp; Local Storage</h2>
 				<p>
 					Pairing credentials, server endpoint settings, and bearer tokens are stored locally on the watch via <code>SecretStore</code> with Android cloud backup disabled (<code>android:allowBackup="false"</code>). You can erase all stored credentials immediately on-wrist via <strong>Settings → Clear route</strong> or by uninstalling the app.
+				</p>
+				<p>
+					When the optional Android phone companion (<code>com.watchtalk.phone</code>) is installed, it uses Google Play Services Wearable <code>RemoteActivityHelper</code> strictly to hand off user-entered <code>watchtalk://pair</code> endpoint configuration to a paired watch, stores credentials locally with <code>android:allowBackup="false"</code>, and uses <code>RECORD_AUDIO</code> and <code>FOREGROUND_SERVICE_MICROPHONE</code> solely during user-initiated phone voice sessions.
 				</p>
 
 				<h2>3. Bluetooth &amp; Notifications (<code>BLUETOOTH_CONNECT</code>, <code>POST_NOTIFICATIONS</code>)</h2>

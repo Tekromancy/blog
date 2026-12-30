@@ -1,0 +1,21 @@
+# Tekromancy
+
+> Deep dives into Linux kernel internals, bare-metal Kubernetes, eBPF/XDP networking, distributed storage, kernel security, and local-first sovereign applications by Joshua Edward McLaughlin Cox.
+
+## Canonical Web Endpoints
+- Home: https://tekromancy.com/
+- Dispatches (77 Technical Deep Dives): https://tekromancy.com/blog/
+- Sovereign Applications: https://tekromancy.com/apps/
+- Contact & Advisory: https://tekromancy.com/contact/
+- RSS Feed: https://tekromancy.com/rss.xml
+- Sitemap: https://tekromancy.com/sitemap-index.xml
+- Glyphrig Digital Garden: https://tekromancy.github.io/bookmarks/
+- App-Ads Verification: https://tekromancy.com/app-ads.txt
+
+## First-Party Software Offerings
+- **SpareTank** (`com.tekromancy.sparetank` / `com.tekromancy.sparetankpro`): Android battery longevity coach (25%–75% charging alerts, 15% emergency reserve guard). Portal: https://sparetank.tekromancy.com/
+- **Silent Mode Control** (`com.tekromancy.silentmodecontrol` / `com.tekromancy.silentmodecontrolpro`): On-device Android Telecom call screening and granular 24-hour ringer schedules. Portal: https://smc.tekromancy.com/
+- **Noctiluca** (`com.noctiluca.watchface`): Zero-code Watch Face Format (WFF v2) XML-only Wear OS 5 timepiece. Portal: https://noctiluca.tekromancy.com/
+- **WatchTalk** (`com.watchtalk.wear` / `com.watchtalk.phone`): Standalone Wear OS and Android companion Opus voice client for self-hosted Eluvix/VoxNexus endpoints. Privacy: https://tekromancy.com/watchtalk-privacy/
+- **Pixie Patrol** (`com.pixiepatrol.td`): Offline, zero-ad Godot 4 tactical tower defense game for Android and desktop. Privacy: https://tekromancy.com/pixie-patrol-privacy/
+- **Glyphrig** (MIT Open Source): Local-first Git bookmark sync and static Astro Digital Garden generator. Portal: https://glyphrig.github.io/Glyphrig/
