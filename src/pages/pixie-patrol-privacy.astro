@@ -6,7 +6,7 @@ import { SITE } from "../config/site.mjs";
 
 const currentMeta = {
 	title: "Pixie Patrol Privacy Policy",
-	desc: "Privacy Policy for Pixie Patrol (com.pixiepatrol.td), a Godot 4 tower defense game published by Tekromancy.",
+	desc: "Privacy Policy for Pixie Patrol (com.tekromancy.pixiepatrol), a Godot 4 tower defense game published by Tekromancy.",
 };
 
 const privacyJsonLd = {
@@ -48,39 +48,50 @@ const privacyJsonLd = {
 		<div class="max-w-4xl mx-auto px-4 sm:px-6">
 			<div class="mb-12">
 				<h1 class="text-4xl md:text-5xl font-mono font-bold text-white mb-4">Pixie Patrol — Privacy Policy</h1>
-				<p class="font-mono text-[#22EE44] text-sm">Package: com.pixiepatrol.td · Last Updated: December 29, 2026</p>
+				<p class="font-mono text-[#22EE44] text-sm">Package: com.tekromancy.pixiepatrol · Last Updated: December 31, 2026</p>
 			</div>
 
 			<div class="prose prose-invert prose-green max-w-none font-sans">
 				<p>
-					Pixie Patrol (<code>com.pixiepatrol.td</code>) is an offline, local-first Godot 4 tower defense game published by Tekromancy (Joshua Edward McLaughlin Cox).
+					Pixie Patrol (<code>com.tekromancy.pixiepatrol</code>) is a local-first Godot 4 tower defense game published by Tekromancy (Joshua Edward McLaughlin Cox). This policy describes the current build honestly, including monetization code that is present but not yet live.
 				</p>
 
 				<h2>1. Information We Collect</h2>
 				<p>
-					Pixie Patrol does <strong>not</strong> collect, transmit, or sell any personal data off your device. There are no user accounts, no cloud tracking servers, and no background data collection.
+					Pixie Patrol has no user accounts and no Tekromancy cloud server. In the current build, the game does <strong>not</strong> transmit personal data off your device, does not sell data, and does not access your Advertising ID.
 				</p>
 
 				<h2>2. Local Save Data</h2>
 				<p>
-					Game progress, settings, and unlocks are stored strictly in local app storage on your device. Uninstalling the app removes all local save data.
+					Game progress, settings, Pixie Dust balance, entitlement cache, and session counters are stored strictly in local app storage on your device (integrity-protected with a device-local key). A local session-telemetry log file may also be written on-device; it is size-capped, stays on the device, and the optional developer webhook in the code is disabled by default and refuses non-localhost addresses. Clearing app storage or uninstalling removes this local data.
 				</p>
 
-				<h2>3. Third-Party SDKs &amp; In-App Purchases</h2>
+				<h2>3. Ads, Consent &amp; In-App Purchases — Current Build</h2>
+				<p>
+					The game code contains a shop catalog (five optional products), opt-in rewarded-ad placements, and consent-flow wrappers, but the current build bundles <strong>no Google AdMob, Google Play Billing, or User Messaging Platform (UMP) plugin</strong>, and its production ad IDs are placeholders. Purchases, rewarded ads, and ad-privacy options therefore report as unavailable in this build: no ads are served, no payment is processed by the game, and no advertising identifier is collected.
+				</p>
+
+				<h2>4. If Ads or Purchases Are Enabled in a Future Release</h2>
 				<ul>
-					<li><strong>Zero Advertising SDKs:</strong> Pixie Patrol does not integrate third-party ad networks and does not access your Advertising ID.</li>
-					<li><strong>Zero Third-Party Analytics:</strong> No behavioral tracking or third-party telemetry SDKs are bundled in the game.</li>
-					<li><strong>Optional Google Play Billing:</strong> If optional in-app purchases are offered through Google Play, payment processing is handled exclusively by Google Play under Google&apos;s Privacy Policy; Pixie Patrol only receives purchase verification tokens needed to unlock content locally.</li>
+					<li><strong>Rewarded ads only:</strong> The design allows only player-tapped, opt-in rewarded video (for example a double-loot chest or a revive) — no forced interstitial ads. If Google AdMob is enabled, Google may collect device and advertising identifiers (such as the Android Advertising ID), IP address, and ad interaction/diagnostic data under <a href="https://policies.google.com/privacy">Google&apos;s Privacy Policy</a>, for ad delivery, frequency capping, analytics, and fraud prevention.</li>
+					<li><strong>Consent:</strong> Where required (for example the EEA/UK/Switzerland and applicable US states), a Google UMP consent prompt and a persistent in-game &ldquo;Manage Ad Privacy&rdquo; option will be provided before personalized ads are served, alongside Android&apos;s own advertising-ID controls.</li>
+					<li><strong>Google Play Billing:</strong> Optional purchases would be processed exclusively by Google Play; Tekromancy never receives or stores payment card numbers, only the purchase/entitlement status needed to unlock content locally.</li>
+					<li>This policy and the Google Play Data Safety section will be updated to match before or at the release that enables any of the above.</li>
 				</ul>
 
-				<h2>4. Children&apos;s Privacy</h2>
+				<h2>5. Diagnostics</h2>
 				<p>
-					Because Pixie Patrol collects no personal information from any user, it does not knowingly collect personal data from children under 13 (or the applicable age in your jurisdiction).
+					No third-party analytics or crash-reporting SDK is bundled in the current build. If the game is distributed through Google Play, Google may provide the developer with aggregated Play Console diagnostics (such as crash and ANR statistics) under Google&apos;s terms.
 				</p>
 
-				<h2>5. Data Controller &amp; Contact</h2>
+				<h2>6. Children&apos;s Privacy</h2>
 				<p>
-					Data Controller: <strong>Tekromancy / Joshua Edward McLaughlin Cox</strong>. For privacy inquiries, contact <a href="mailto:uberthoth@gmail.com">uberthoth@gmail.com</a> or visit the <a href="/contact">Contact Page</a>.
+					Pixie Patrol is not directed at children under 13, and the current build does not knowingly collect personal data from any user, including children.
+				</p>
+
+				<h2>7. Data Deletion &amp; Contact</h2>
+				<p>
+					There is no account and no server-side profile to delete: clearing app storage or uninstalling erases the local save, entitlement cache, and telemetry log. Data Controller: <strong>Tekromancy / Joshua Edward McLaughlin Cox</strong>. For privacy inquiries or deletion questions, contact <a href="mailto:uberthoth@gmail.com">uberthoth@gmail.com</a> or visit the <a href="/contact">Contact Page</a>.
 				</p>
 			</div>
 		</div>

@@ -17,5 +17,5 @@
 - **Silent Mode Control** (`com.tekromancy.silentmodecontrol` / `com.tekromancy.silentmodecontrolpro`): On-device Android Telecom call screening and granular 24-hour ringer schedules. Portal: https://smc.tekromancy.com/
 - **Noctiluca** (`com.noctiluca.watchface`): Zero-code Watch Face Format (WFF v2) XML-only Wear OS 5 timepiece. Portal: https://noctiluca.tekromancy.com/
 - **WatchTalk** (`com.watchtalk.wear` / `com.watchtalk.phone`): Standalone Wear OS and Android companion Opus voice client for self-hosted Eluvix/VoxNexus endpoints. Privacy: https://tekromancy.com/watchtalk-privacy/
-- **Pixie Patrol** (`com.pixiepatrol.td`): Offline, zero-ad Godot 4 tactical tower defense game for Android and desktop. Privacy: https://tekromancy.com/pixie-patrol-privacy/
+- **Pixie Patrol** (`com.tekromancy.pixiepatrol`): Local-first Godot 4 tactical tower defense game for Android (23 towers, 123 bestiary species, hardness 1–40); Google Play closed testing coming soon. Landing: https://tekromancy.com/apps/pixie-patrol/ Privacy: https://tekromancy.com/pixie-patrol-privacy/
 - **Glyphrig** (MIT Open Source): Local-first Git bookmark sync and static Astro Digital Garden generator. Portal: https://glyphrig.github.io/Glyphrig/
