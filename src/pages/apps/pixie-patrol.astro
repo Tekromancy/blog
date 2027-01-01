@@ -1,0 +1,280 @@
+---
+import Layout from "../../layouts/Layout.astro";
+import Header from "../../components/Header.astro";
+import Footer from "../../components/Footer.astro";
+import ScrollReveal from "../../components/ScrollReveal.tsx";
+import { SITE } from "../../config/site.mjs";
+import { Icon } from "astro-icon/components";
+
+// Josh: paste the Google Play Closed Testing opt-in URL between the quotes
+// on the next line when Play Console generates it. While it is empty, the
+// opt-in step renders as "coming soon" with no live link.
+const PUBLIC_PIXIE_PLAY_OPTIN_URL = "";
+
+const accentFrom = "#ec4899";
+const accentTo = "#8b5cf6";
+
+const facts = [
+  { label: "Towers", value: "23 fairy towers" },
+  { label: "Traps", value: "3 traps" },
+  { label: "Bestiary", value: "123 species" },
+  { label: "Hardness", value: "Levels 1–40" },
+  { label: "Maps", value: "Procedural, open-field mazing" },
+  { label: "Crafting", value: "Rune alchemy, fusion & relics" },
+  { label: "Engine", value: "Godot 4.6 · arm64 Android" },
+  { label: "Package", value: "com.tekromancy.pixiepatrol" },
+];
+
+const pageJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "Home", "item": SITE.url },
+        { "@type": "ListItem", "position": 2, "name": "Applications", "item": `${SITE.url}/apps` },
+        { "@type": "ListItem", "position": 3, "name": "Pixie Patrol", "item": `${SITE.url}/apps/pixie-patrol` },
+      ],
+    },
+    {
+      "@type": "MobileApplication",
+      "name": "Pixie Patrol",
+      "operatingSystem": "Android 8.0+",
+      "applicationCategory": "GameApplication",
+      "description":
+        "A painted, local-first Godot tower defense game: maze the field with 23 fairy towers and 3 traps against 123 bestiary species across hardness levels 1–40.",
+      "url": `${SITE.url}/apps/pixie-patrol`,
+      "author": {
+        "@type": "Organization",
+        "name": SITE.title,
+        "url": SITE.url,
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD",
+      },
+    },
+  ],
+};
+---
+
+<Layout
+  title={`Pixie Patrol — Closed Beta Coming Soon | ${SITE.title}`}
+  description="Pixie Patrol is a painted, local-first Godot tower defense game: 23 fairy towers, 3 traps, 123 bestiary species, hardness 1–40. Google Play closed testing is coming soon — join the tester group first."
+  canonicalURL={`${SITE.url}/apps/pixie-patrol`}
+  jsonLd={pageJsonLd}
+>
+  <Header />
+
+  <main id="main-content" role="main" class="min-h-screen" style="background-color: var(--token-color-background, #000000);">
+    <div class="max-w-6xl mx-auto px-4 py-16 md:py-20">
+      <header class="text-center mb-14">
+        <ScrollReveal client:load>
+          <div
+            class="inline-flex items-center gap-2 px-3 py-1 rounded border text-[11px] font-mono font-bold tracking-widest uppercase mb-6"
+            style={`background-color: ${accentFrom}14; border-color: ${accentFrom}55; color: ${accentFrom};`}
+          >
+            <Icon name="tabler:sparkles" class="w-4 h-4" aria-hidden="true" />
+            <span>Closed beta coming soon</span>
+          </div>
+          <h1 class="text-4xl md:text-6xl font-extrabold font-mono tracking-tight mb-4 text-balance" style="color: var(--token-color-text-primary, #111827);">
+            Pixie Patrol
+          </h1>
+        </ScrollReveal>
+
+        <ScrollReveal client:load delay={0.15}>
+          <p class="text-lg md:text-xl max-w-3xl mx-auto leading-relaxed tk-copy-secondary">
+            A painted, local-first tower defense game. Maze the open field with
+            fairy towers, bend the swarm through traps and rune-crafted
+            alchemy, and hold the grove against a 123-species bestiary.
+          </p>
+        </ScrollReveal>
+      </header>
+
+      <!-- Game facts -->
+      <section class="tk-plate p-6 md:p-10 relative overflow-hidden mb-12" aria-label="Game facts">
+        <div
+          class="absolute -top-24 -right-24 w-80 h-80 opacity-10 pointer-events-none rounded-full blur-3xl"
+          style={`background: radial-gradient(circle, ${accentFrom}, ${accentTo});`}
+          aria-hidden="true"
+        ></div>
+        <div class="relative z-10 grid lg:grid-cols-12 gap-8 items-start">
+          <div class="lg:col-span-7 space-y-5">
+            <h2 class="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight" style="color: var(--token-color-text-primary, #111827);">
+              Maze-building fairy tower defense
+            </h2>
+            <p class="text-sm sm:text-base leading-relaxed tk-copy-secondary">
+              Every map is procedural and every path is yours to draw: towers
+              and traps reshape the route the swarm has to walk. Casual and
+              Advanced profiles, campaign and endless modes, and a Fairy Shop
+              sit on top of a save that lives on your device — no account
+              required to play.
+            </p>
+            <ul class="grid sm:grid-cols-2 gap-x-6 gap-y-2.5 text-xs font-mono tk-copy-secondary">
+              {[
+                "23 fairy towers, 3 traps, open-field mazing",
+                "123 bestiary species across hardness 1–40",
+                "Rune alchemy, fusion, and relics",
+                "Procedural maps, campaign + endless",
+                "Local-first saves, no user account",
+                "Adaptive scaling for phones, tablets, foldables",
+              ].map((highlight) => (
+                <li class="flex items-start gap-2">
+                  <Icon name="tabler:check" class="w-4 h-4 shrink-0 mt-0.5" style={`color: ${accentFrom};`} aria-hidden="true" />
+                  <span>{highlight}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div
+            class="lg:col-span-5 pt-6 lg:pt-0 lg:pl-8 border-t lg:border-t-0 lg:border-l"
+            style="border-color: var(--token-color-border, #1a291f);"
+          >
+            <div
+              class="text-xs font-mono font-bold uppercase tracking-wider mb-4 pb-2.5 border-b flex justify-between items-center tk-copy-meta"
+              style="border-color: var(--token-color-border, #1a291f);"
+            >
+              <span>Field Specs</span>
+              <span class="text-[10px]" style={`color: ${accentFrom};`}>VERIFIED IN CODE</span>
+            </div>
+            <dl class="space-y-2.5 text-xs font-mono">
+              {facts.map((fact) => (
+                <div
+                  class="flex justify-between items-center gap-3 py-1.5 border-b"
+                  style="border-color: var(--token-color-border-muted, #131f17);"
+                >
+                  <dt class="tk-copy-meta">{fact.label}</dt>
+                  <dd class="font-semibold text-right" style="color: var(--token-color-text-primary, #111827);">{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <!-- Closed beta steps, in strict order -->
+      <section class="tk-plate p-6 md:p-10 mb-12" aria-label="Join the closed beta">
+        <h2 class="text-2xl sm:text-3xl font-extrabold font-mono tracking-tight mb-3" style="color: var(--token-color-text-primary, #111827);">
+          Join the closed beta
+        </h2>
+        <p class="text-sm sm:text-base leading-relaxed tk-copy-secondary max-w-3xl mb-8">
+          Google Play closed testing has not started yet — there is no opt-in
+          link to click today. The steps below run in strict order once it
+          opens, and step 1 can be done right now so you are ready on day one.
+        </p>
+
+        <ol class="space-y-8">
+          <li class="grid sm:grid-cols-12 gap-4 items-start">
+            <div
+              class="sm:col-span-1 w-10 h-10 rounded-lg border flex items-center justify-center font-mono font-bold"
+              style={`background-color: var(--token-color-background, #000000); border-color: ${accentFrom}55; color: ${accentFrom};`}
+              aria-hidden="true"
+            >1</div>
+            <div class="sm:col-span-11 space-y-3">
+              <h3 class="text-base font-bold font-mono" style="color: var(--token-color-text-primary, #111827);">
+                Join the tester group first
+              </h3>
+              <p class="text-sm leading-relaxed tk-copy-secondary max-w-3xl">
+                Closed testing is gated on the tester Google Group. Join with
+                the <strong>same Gmail account you use in the Play Store</strong> —
+                a different account will not see the beta, even after opting in.
+              </p>
+              <a
+                href="mailto:tekromancy@googlegroups.com?subject=Pixie%20Patrol%20Closed%20Beta%20Tester"
+                data-telemetry="pixie_beta_group_click"
+                data-telemetry-app="pixie-patrol"
+                class="tk-btn-primary !text-xs"
+              >
+                <Icon name="tabler:mail-forward" class="w-4 h-4" aria-hidden="true" />
+                <span>Request to join tekromancy@googlegroups.com</span>
+              </a>
+            </div>
+          </li>
+
+          <li class="grid sm:grid-cols-12 gap-4 items-start">
+            <div
+              class="sm:col-span-1 w-10 h-10 rounded-lg border flex items-center justify-center font-mono font-bold"
+              style={`background-color: var(--token-color-background, #000000); border-color: ${accentFrom}55; color: ${accentFrom};`}
+              aria-hidden="true"
+            >2</div>
+            <div class="sm:col-span-11 space-y-3">
+              <h3 class="text-base font-bold font-mono" style="color: var(--token-color-text-primary, #111827);">
+                Opt in on Google Play
+              </h3>
+              <p class="text-sm leading-relaxed tk-copy-secondary max-w-3xl">
+                Once the closed track opens, group members use the Play opt-in
+                link to enroll their account in the beta.
+              </p>
+              {PUBLIC_PIXIE_PLAY_OPTIN_URL ? (
+                <a
+                  href={PUBLIC_PIXIE_PLAY_OPTIN_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-telemetry="pixie_beta_optin_click"
+                  data-telemetry-app="pixie-patrol"
+                  class="tk-btn-primary !text-xs"
+                >
+                  <Icon name="tabler:brand-google-play" class="w-4 h-4" aria-hidden="true" />
+                  <span>Opt in to the Pixie Patrol closed beta</span>
+                </a>
+              ) : (
+                <span
+                  class="tk-btn-secondary !text-xs opacity-60 cursor-not-allowed"
+                  aria-disabled="true"
+                  title="The Play opt-in link will appear here when closed testing opens"
+                >
+                  <Icon name="tabler:brand-google-play" class="w-4 h-4" aria-hidden="true" />
+                  <span>Play opt-in link coming soon</span>
+                </span>
+              )}
+            </div>
+          </li>
+
+          <li class="grid sm:grid-cols-12 gap-4 items-start">
+            <div
+              class="sm:col-span-1 w-10 h-10 rounded-lg border flex items-center justify-center font-mono font-bold"
+              style={`background-color: var(--token-color-background, #000000); border-color: ${accentFrom}55; color: ${accentFrom};`}
+              aria-hidden="true"
+            >3</div>
+            <div class="sm:col-span-11 space-y-3">
+              <h3 class="text-base font-bold font-mono" style="color: var(--token-color-text-primary, #111827);">
+                Install from Google Play
+              </h3>
+              <p class="text-sm leading-relaxed tk-copy-secondary max-w-3xl">
+                After opting in, install Pixie Patrol from its Play Store
+                listing with that same account. Updates then arrive through
+                Play like any other app — staying opted in keeps the beta
+                (and its 14-day testing clock) alive.
+              </p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Privacy -->
+      <section class="tk-plate p-8 sm:p-10 text-center" aria-label="Privacy">
+        <h2 class="text-xl font-bold font-mono mb-2" style="color: var(--token-color-text-primary, #111827);">
+          Privacy, in plain terms
+        </h2>
+        <p class="text-sm max-w-xl mx-auto mb-6 tk-copy-secondary">
+          Pixie Patrol is local-first: progress and settings live on your
+          device and no account is required. The full policy covers exactly
+          what the game does and does not collect.
+        </p>
+        <div class="flex flex-wrap justify-center gap-3.5">
+          <a href="/pixie-patrol-privacy/" class="tk-btn-primary !text-xs">
+            <Icon name="tabler:shield-lock" class="w-4 h-4" aria-hidden="true" />
+            <span>Pixie Patrol Privacy Policy</span>
+          </a>
+          <a href="/apps" class="tk-btn-secondary !text-xs">
+            <span>All Tekromancy Applications</span>
+          </a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <Footer />
+</Layout>
