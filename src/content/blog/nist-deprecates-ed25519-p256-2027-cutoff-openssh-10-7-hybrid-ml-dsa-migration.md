@@ -15,9 +15,9 @@ On **December 30, 2026**, that era ended overnight.
 
 **NIST** formally **deprecated `Ed25519`**, **`ECDSA P-256` (`secp256r1`)**, and every elliptic curve smaller than 384 bits **effective immediately**, pulling their final cutoff forward by **eight years**—**disallowing standalone use for new signatures and key exchanges after December 31, 2027**. The revised schedule supersedes the October 27, 2026 **NIST IR 8547** baseline (which had given Ed25519 and P-256 until 2030/2035) and landed alongside a five-agency **USG Follow-Up Joint Statement on Post-Quantum Cryptography** issued by **ODNI, ONCD, NSA, CISA, and NIST**.
 
-Even more startling for production Linux operators: two days earlier (**December 28, 2026**), **OpenSSH 10.7** quietly dropped `Ed25519` as the default `ssh-keygen` key type in favor of **ECDSA P-384**, shipped `ssh-mldsa87-p384` composite keys, and demoted `curve25519-sha256` below P-384 and P-521 in key-exchange preference. And in **Q1 2027**, major cloud and browser root programs begin rejecting public P-256 CA chains **within days**.
+Even more startling for production Linux operators: two days earlier (**December 28, 2026**), **OpenSSH 10.7** quietly dropped `Ed25519` as the default `ssh-keygen` key type in favor of **ECDSA P-384**, shipped `ssh-mldsa87-p384` composite keys, and demoted `curve25519-sha256` below P-384 and P-521 in key-exchange preference. And in **Q1 2027**, major cloud and browser root programs begin rejecting P-256 certificate requests and, by March, public P-256 CA chains.
 
-This dispatch dissects the exact transition timeline, why 112-bit-strength `RSA-2048` now legally outlasts 128-bit `Ed25519` under NIST rules, the two explicit post-2027 carve-outs (composite hybrids and timestamped legacy verification), and concrete zero-outage Linux migration playbooks across **OpenSSH 10.7**, **OpenSSL 3.5+ `ML-KEM-1024` WireGuard PSK rotation**, **TLS 1.3 / Go 1.24+ / Traefik / Certbot / Nginx**, **`ML-DSA` payload sizing**, **Git/dual artifact signing**, and **RFC 9964 (`ML-DSA` in JOSE/JWT & WebAuthn COSE passkeys)**.
+This dispatch dissects the exact transition timeline, why 112-bit-strength `RSA-2048` now outlasts, under NIST's schedule, 128-bit `Ed25519` under NIST rules, the two explicit post-2027 carve-outs (composite hybrids and timestamped legacy verification), and concrete zero-outage Linux migration playbooks across **OpenSSH 10.7**, **OpenSSL 3.5+ `ML-KEM-1024` WireGuard PSK rotation**, **TLS 1.3 / Go 1.24+ / Traefik / Certbot / Nginx**, **`ML-DSA` payload sizing**, **Git/dual artifact signing**, and **RFC 9964 (`ML-DSA` in JOSE/JWT & WebAuthn COSE passkeys)**.
 
 ---
 
@@ -52,7 +52,7 @@ The compressed timeline leaves almost no room for passive "wait for the distro u
 |               └── 2027-03-15  Chrome, Edge, Firefox & Apple distrust P-256 chains  |
 |                                                                                    |
 |  >2027-12-31  STANDALONE <384-BIT CURVES DISALLOWED (8-year pull-forward)          |
-|               └── No new standalone Ed25519/P-256/X25519 signatures or KEX         |
+|               └── No new standalone Ed25519/P-256 signatures or P-256 KEX (X25519 is unnamed in NIST's schedule; treat it as exposed, not scheduled)         |
 |                   (Legacy pre-2028 verification & PQ hybrids remain permitted)     |
 |                                                                                    |
 |  >2028-12-31  LARGER CLASSICAL PRIMITIVES DEPRECATED                               |
@@ -93,11 +93,11 @@ Two critical clarifications keep panic grounded in engineering reality:
 
 Because the newly disclosed mathematical risk falls **unevenly across algebraic structures**, the coalition did **not** retire primitives by classical bit strength. Instead, classical algorithms were split into three distinct tiers:
 
-1. **Tier 1 — Mitigate Immediately (Disallowed Now):**
-   - `DSA` signatures.
-   - Deprecated VPN Diffie-Hellman groups (**IKE groups 22, 23, and 24**, plus finite-field DH groups `< 2048` bits).
-   - Finite-field Diffie-Hellman using FIPS 186 parameters.
-   - Elliptic-curve pairing-based cryptography (such as **`BLS12-381`**, widely used in consensus attestations and threshold signatures).
+1. **Tier 1 — Mitigate Immediately:**
+   - `DSA` signatures (already withdrawn for signing in 2023; legacy verification only).
+   - Deprecated VPN Diffie-Hellman groups (**IKE groups 22, 23, and 24** — group 22 was already disallowed; 23/24 are 2048-bit primes with small subgroups, not `< 2048`-bit groups).
+   - Finite-field Diffie-Hellman/MQV using FIPS 186-type parameters — **disallowed now** in NIST's schedule.
+   - Elliptic-curve pairing-based cryptography (such as **`BLS12-381`**): the joint statement says mitigate immediately; NIST's schedule does not itself mark pairings disallowed.
 2. **Tier 2 — Exit During 2027 (Deprecated Now, Disallowed After Dec 31, 2027):**
    - Prime-field elliptic curves smaller than 384 bits—explicitly naming **`Ed25519`** and **`ECDSA`/`ECDH P-256`** (`prime256v1`/`secp256r1`), as well as `P-224`.
    - *What "deprecated" actually means in 2027:* Nothing switches off automatically inside your kernel or runtime today, and non-federal operators are not legally bound unless contractually tied to NIST/FIPS compliance (FedRAMP, CMMC, GovCloud, regulated finance). However, upstream defaults and browser trust stores are moving *ahead* of the NIST cutoff—relying parties must manage the supply-chain breakages as they land.
@@ -123,12 +123,12 @@ $$k_{\text{session}} = \text{KDF}\!\left(\text{SS}_{\text{X25519}} \;\parallel\;
 
 $$\text{Verify}_{\text{dual}}\!\left(m, (\sigma_{\text{Ed25519}}, \sigma_{\text{ML-DSA}})\right) = \text{Verify}_{\text{Ed25519}}(m, \sigma_{\text{Ed25519}}) \;\land\; \text{Verify}_{\text{ML-DSA}}(m, \sigma_{\text{ML-DSA}})$$
 
-That keeps all of the following valid with **no scheduled NIST end date**:
+That keeps all of the following valid past the 2027 cutoff, with **no end date in the current schedule** (NIST says it will update the schedule as research lands):
 - **TLS 1.3 hybrid KEX:** `X25519MLKEM768`
 - **SSH hybrid KEX:** `mlkem768x25519-sha256`
 - **Dual signatures:** `Ed25519 + ML-DSA` (provided the verifier strictly enforces **both** signatures via logical `AND`—never `OR`!)
 
-> **The Jan 1, 2028 FIPS 140 Validation Trap:** During 2027, hybrid schemes ride on the classical half's approval. From **January 1, 2028 onward**, once the 256-bit curve loses standalone approval, **the `ML-KEM` or `ML-DSA` module itself must hold FIPS 140 validation** in regulated environments. Running an unvalidated pure-Rust or vendored C implementation of `ML-KEM` alongside `X25519` will fail a 2028 FIPS audit even though the wire protocol itself is an approved hybrid.
+> **The FIPS 140 Validation Trap:** The composite carve-out is about algorithm approval, not module validation. In regulated environments the implementation still has to live inside a FIPS 140-validated module boundary — an unvalidated pure-Rust or vendored C `ML-KEM` beside `X25519` was never going to pass a FIPS audit, in 2027 or 2028. Verify how your module's certificate covers the hybrid before assuming the carve-out saves you.
 
 ### Carve-Out 2: Legacy Signature Verification vs. Interactive Session Signing
 
@@ -164,9 +164,9 @@ openssl ts -verify -data "${RELEASE_SIG}" -in "${RELEASE_SIG}.tsr" \
 | Workload / Surface | Affected 256-Bit Primitive | Classical Bridge (Valid to 2028 / 2032) | Post-Quantum / Hybrid Target |
 | :--- | :--- | :--- | :--- |
 | **SSH Auth & KEX** | `ssh-ed25519`, `curve25519-sha256` | `ecdsa-sha2-nistp384` or `RSA-3072+` | `ssh-mldsa44-ed25519` (10.6+) or `ssh-mldsa87-p384` (10.7+); `mlkem768x25519-sha256` KEX |
-| **WireGuard & VPNs** | `X25519` ECDH; IKE Group 19/31 | 256-bit `PresharedKey` per WireGuard peer; IKE Group 20 (`P-384`) | PQ-KEM-derived WireGuard PSK (pending WireGuard v2); IPsec RFC 9370 `ML-KEM` |
+| **WireGuard & VPNs** | `X25519` ECDH; IKE Group 19/31 | 256-bit `PresharedKey` per WireGuard peer; IKE Group 20 (`P-384`) | PQ-KEM-derived WireGuard PSK (pending WireGuard v2); IPsec multiple-KE (RFC 9370) carrying `ML-KEM` (draft-ietf-ipsecme-ikev2-mlkem) |
 | **TLS 1.3 & ACME** | `ECDSA P-256` certs (`prime256v1`); `X25519` | `ECDSA P-384` (`secp384r1`) or `RSA-3072+` certs | `X25519MLKEM768` KEX (OpenSSL 3.5+); `ML-DSA` or Merkle Tree Certs |
-| **Code, Git, GPG & JWTs** | `Ed25519`, `EdDSA`, `ES256` | `ES384` (`P-384`) or `RSA-3072+` | `ML-DSA-65` (FIPS 204 default) or dual `Ed25519 + ML-DSA` signatures |
+| **Code, Git, GPG & JWTs** | `Ed25519`, `EdDSA`, `ES256` | `ES384` (`P-384`) or `RSA-3072+` | `ML-DSA-65` (NIST's recommended default parameter set) or dual `Ed25519 + ML-DSA` signatures |
 
 Four real-world operational traps routinely break Linux fleets during 2027 rotations. Here is how to audit and fix each one before it pages you.
 
@@ -196,7 +196,7 @@ Use OpenSSH 10.7's new **`ssh-keyscan -O json`** flag alongside OpenSSH 10.6+'s 
 ```bash
 # 1. Inventory host keys and KEX exposure across your bastion/cluster list (OpenSSH 10.7+)
 ssh-keyscan -O json -f /etc/ansible/ssh_hosts.txt \
-  | jq -r '.[] | select(.keytype == "ssh-ed25519" or .keytype == "ecdsa-sha2-nistp256") | "\(.host)\t\(.port)\t\(.keytype)"'
+  | jq -r 'select(.hostkey.type == "ssh-ed25519" or .hostkey.type == "ecdsa-sha2-nistp256") | "\(.host)\t\(.port)\t\(.hostkey.type)"'
 
 # 2. Hunt lagging non-PQ SSH clients in auth logs (OpenSSH 10.6+ WarnWeakCrypto default)
 journalctl -u ssh -u sshd --since "7 days ago" --no-pager 2>/dev/null \
@@ -245,7 +245,7 @@ Always validate syntax with `sudo sshd -t && sudo systemctl reload sshd` and ver
 
 ### Trap 2: WireGuard Mesh Links (`X25519`)
 
-Standalone `X25519` ECDH is **not FIPS-approved**, which means NIST-mandated environments cannot run stock WireGuard without an approved wrapper or IPsec underlay (**IKE Group 20 `P-384`** + RFC 9370 `ML-KEM`, stripping disallowed IKE groups `1, 2, 5, 22, 23, 24`).
+Standalone `X25519` ECDH is **not a NIST-approved algorithm and is never named in the Dec 30 schedule** — so there is no NIST date for it, only the joint statement's prime-field-curve warning hanging over its sibling `Ed25519`, which means NIST-mandated environments cannot run stock WireGuard without an approved wrapper or IPsec underlay (**IKE Group 20 `P-384`** + RFC 9370 `ML-KEM`, stripping disallowed IKE groups `1, 2, 5, 22, 23, 24`).
 
 For non-federal sovereign meshes, mixing WireGuard's built-in 256-bit symmetric **`PresharedKey`** into every peer session hardens the `Noise_IKpsk2` chaining key against Harvest-Now-Decrypt-Later immediately—and rotating that PSK dynamically via **Rosenpass** (`Classic McEliece 460896` + `ML-KEM`) gives you ephemeral post-quantum forward secrecy right now (see our full deployment walkthrough in [Post-Quantum WireGuard & Zero-Trust Mesh: Hybrid ML-KEM (Kyber) Key Exchange with Rosenpass](https://tekromancy.com/blog/post-quantum-wireguard-hybrid-ml-kem-rosenpass-mesh/)).
 
@@ -285,7 +285,8 @@ openssl pkeyutl -encap -pubin \
   -out "$TMPDIR/ct.bin" \
   -secret "$TMPDIR/pq_ss.bin"
 
-# Mix a 32-byte classical salt nonce so compromise of either input alone cannot predict the PSK
+# Mix a 32-byte random salt nonce for domain separation (it is sent to the responder;
+# it is NOT a second secret — secrecy rests on the ML-KEM shared secret)
 openssl rand 32 > "$TMPDIR/classical_salt.bin"
 
 # Derive 32-byte Base64 WireGuard PSK via HKDF-SHA256 bound to iface + ordered peer keys
@@ -299,9 +300,11 @@ okm = hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
 print(base64.b64encode(okm).decode())
 PY
 
-# Decapsulate and apply atomically on Responder, then hot-apply on Initiator
-cat "$TMPDIR/ct.bin" "$TMPDIR/classical_salt.bin" \
-  | ssh "root@${RESP_HOST}" "python3 - '$WG_IFACE' '$INIT_WG_PUB' '$WG_IFACE:$INIT_WG_PUB:$RESP_WG_PUB'" <<'REMOTE_PY'
+# Ship the responder script first (a heredoc and a pipe cannot both own ssh's stdin),
+# then stream ciphertext+salt to it. NOTE: the two `wg set` calls are not atomic —
+# handshakes fail in the brief window where only one side has the new PSK, so rotate
+# on a cadence your peers tolerate, or coordinate a two-phase commit.
+ssh "root@${RESP_HOST}" 'cat > /usr/local/lib/wg-pq-rotate.py' <<'REMOTE_PY'
 import base64, hashlib, hmac, subprocess, sys, tempfile
 iface, peer_pub, info = sys.argv[1], sys.argv[2], sys.argv[3].encode()
 blob = sys.stdin.buffer.read()
@@ -315,6 +318,8 @@ with tempfile.TemporaryDirectory() as d:
     open(psk_p, "w").write(base64.b64encode(okm).decode() + "\n")
     subprocess.run(["wg", "set", iface, "peer", peer_pub, "preshared-key", psk_p], check=True)
 REMOTE_PY
+cat "$TMPDIR/ct.bin" "$TMPDIR/classical_salt.bin" \
+  | ssh "root@${RESP_HOST}" "python3 /usr/local/lib/wg-pq-rotate.py '$WG_IFACE' '$INIT_WG_PUB' '$WG_IFACE:$INIT_WG_PUB:$RESP_WG_PUB'"
 
 sudo wg set "$WG_IFACE" peer "$RESP_WG_PUB" preshared-key "$TMPDIR/wg.psk"
 ```
@@ -384,7 +389,7 @@ done
 
 # 2. Audit Certbot renewal configs for silent P-256 key reuse and force rotation onto secp384r1
 grep -rn 'reuse_key\s*=\s*True' /etc/letsencrypt/renewal/ || true
-sudo certbot renew --key-type ecdsa --elliptic-curve secp384r1 --new-key --force-renewal
+sudo certbot renew --force-renewal --reuse-key --new-key --elliptic-curve secp384r1  # official 5.11 migration form; keeps reuse_key for future renewals
 
 # 3. Catch hardcoded Nginx curve pins that strip X25519MLKEM768 on OpenSSL 3.5+
 grep -rn 'ssl_ecdh_curve' /etc/nginx/
@@ -399,14 +404,14 @@ Moving tokens, SSH certificates, passkeys, or webhook signatures off `Ed25519` /
 | Algorithm | Security Level | Public Key Size | Signature Size | Combined PK + Sig |
 | :--- | :--- | :---: | :---: | :---: |
 | **`Ed25519` / `ECDSA P-256`** | Classical ~128-bit | **`32–65 B`** | **`64–72 B`** | **`~96–137 B`** |
-| **`ECDSA P-384`** *(bridge)* | Classical ~192-bit | `97 B` | `104 B` | `~201 B` |
+| **`ECDSA P-384`** *(bridge)* | Classical ~192-bit | `97 B` (SEC1 uncompressed; 96 B raw x‖y in JOSE) | `~104 B` DER (96 B raw in JOSE) | `~201 B` |
 | **`ML-DSA-44`** *(FIPS 204)* | NIST Cat 2 | **`1,312 B`** | **`2,420 B`** | **`3,732 B`** |
 | **`ML-DSA-65`** *(FIPS 204 default)* | NIST Cat 3 | **`1,952 B`** | **`3,309 B`** | **`5,261 B`** |
 | **`ML-DSA-87`** *(FIPS 204 max)* | NIST Cat 5 | **`2,592 B`** | **`4,627 B`** | **`7,219 B`** |
 
 Even a compact **`ML-DSA-44`** JWT signature consumes **~3.2 KB** once Base64URL-encoded—before you add a single claim! In production Linux stacks, that immediately triggers four silent failures:
 - **`4 KB` Browser Cookie Truncation:** `ML-DSA` JWTs stored in `Set-Cookie` headers are silently dropped by browsers once header value + attributes cross `4,096` bytes. Switch to opaque random session IDs backed by Redis/Postgres or split cookies.
-- **`8 KB` Reverse-Proxy Header Limits (`HTTP 431` / `502`):** Dual `Ed25519 + ML-DSA-65` `Authorization: Bearer` tokens easily blow past Nginx's default `large_client_header_buffers 4 8k;` or Envoy's default header buffer. Bump to `16k`–`32k` when rolling out lattice JWTs:
+- **`8 KB` Reverse-Proxy Header Limits (`HTTP 431` / `502`):** Dual `Ed25519 + ML-DSA-65` `Authorization: Bearer` tokens easily blow past Nginx's default `large_client_header_buffers 4 8k;` or other tight header caps (Envoy's default is roomier: 60 KiB total request headers). Bump to `16k`–`32k` when rolling out lattice JWTs:
   ```nginx
   # /etc/nginx/conf.d/00-pq-headers.conf
   large_client_header_buffers 4 16k;
