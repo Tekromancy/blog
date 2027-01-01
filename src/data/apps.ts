@@ -197,8 +197,8 @@ export const TEKROMANCY_APPS: TekromancyApp[] = [
     id: 'pixie-patrol',
     name: 'Pixie Patrol',
     shortName: 'Pixie Patrol',
-    tagline: 'Offline Godot 4 Tactical Tower Defense for Android & Desktop',
-    description: 'A painted, local-first Godot 4 tower defense game with zero advertising SDKs, zero third-party tracking, and adaptive wide-screen/foldable support.',
+    tagline: 'Local-First Godot 4 Tactical Tower Defense for Android & Desktop',
+    description: 'A painted, local-first Godot 4 tower defense game with no user account required and adaptive wide-screen/foldable support. Optional opt-in rewarded ads and in-app purchases are designed in but not live in the current build.',
     category: 'Game • Godot 4 Tower Defense',
     version: 'v1.0.0',
     status: 'beta',
@@ -210,18 +210,18 @@ export const TEKROMANCY_APPS: TekromancyApp[] = [
     betaGroup: 'tekromancy@googlegroups.com',
     iconSymbol: '🧚',
     highlights: [
-      '100% offline local-first gameplay with zero user accounts required',
-      'Zero advertising SDKs, zero Advertising ID access, zero third-party analytics',
+      'Local-first gameplay, zero user accounts required',
+      'No live ad/Billing plugin in the current build; opt-in rewarded ads only if enabled, never forced interstitials',
       'Adaptive canvas scaling for phones, tablets, and unfolded foldables',
       'Built on Godot 4 with 64-bit arm64-v8a Android App Bundle export',
     ],
     specs: [
       { label: 'Platform', value: 'Android 8.0+ (API 26–36)' },
       { label: 'Package ID', value: 'com.tekromancy.pixiepatrol' },
-      { label: 'Privacy', value: 'Zero Cloud Sync / Zero Ad SDKs' },
+      { label: 'Privacy', value: 'Local-First / No Account' },
       { label: 'Engine', value: 'Godot 4 / 64-bit ARM64' },
     ],
-    tags: ['Android', 'Godot 4', 'Tower Defense', 'Offline', 'Zero Tracking'],
+    tags: ['Android', 'Godot 4', 'Tower Defense', 'Local-First'],
   },
 ];
 
