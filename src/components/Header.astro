@@ -30,6 +30,7 @@ import menuTransmitSvg from "../assets/nav/menu-transmit.svg";
 const primaryNavItems = [
   { href: "/blog", label: "Articles", svg: menuArticlesSvg, desc: "Field Dispatches & Research" },
   { href: "https://incantations.tekromancy.com", label: "Incantations", svg: menuIncantationsSvg, desc: "Shell Oneliners & AI Prompts" },
+  { href: "https://security.tekromancy.com", label: "Podcast", svg: menuPodcastSvg, desc: "Weekly Security Dispatch" },
   { href: "/apps", label: "Apps", svg: menuAppsSvg, desc: "Mobile & Sovereign Software" },
   { href: "/events", label: "Events", svg: menuEventsSvg, desc: "Field Operations & CTF", isLive: true },
   { href: "/about", label: "About", svg: menuAboutSvg, desc: "Tekromancy Manifesto" },
@@ -40,7 +41,6 @@ const systemDropdownItems = [
   { href: "/tags/kubernetes", label: "Kubernetes", svg: menuK8sSvg, desc: "Container Cloud Orchestration", shortDesc: "Cloud Native" },
   { href: "/tags/ai-ml", label: "AI / ML", svg: menuAimlSvg, desc: "vLLM, CUDA & Neural Models", shortDesc: "Neural Models" },
   { href: "/tags/security", label: "SecOps", svg: menuSecSvg, desc: "Hardening & CTF Wargames", shortDesc: "Hardening & CTF" },
-  { href: "https://security.tekromancy.com", label: "Podcast", svg: menuPodcastSvg, desc: "Weekly Security Dispatch", shortDesc: "Security Podcast" },
 ];
 ---
 
@@ -187,7 +187,7 @@ const systemDropdownItems = [
                       <span class="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-ping inline-block"></span>
                       // CORE_SYSTEMS_DOMAINS //
                     </span>
-                    <span class="opacity-70 text-[9px]">5 DOMAINS</span>
+                    <span class="opacity-70 text-[9px]">4 DOMAINS</span>
                   </div>
                   <div class="space-y-1">
                     {systemDropdownItems.map((item) => (
@@ -212,6 +212,20 @@ const systemDropdownItems = [
                 </div>
               </div>
             </div>
+
+            <!-- 3b. Security Podcast -->
+            <a
+              href="https://security.tekromancy.com"
+              class="group relative inline-block transition-transform duration-150 hover:scale-105"
+              aria-label="Tekromancy Security Dispatch Podcast"
+            >
+              <img
+                src={menuPodcastSvg.src}
+                alt="Podcast"
+                class="h-6 xl:h-7 w-auto object-contain transition-all drop-shadow-[0_0_5px_rgba(56,189,248,0.35)] group-hover:drop-shadow-[0_0_16px_rgba(56,189,248,0.85)]"
+              />
+              <span class="sr-only">Podcast</span>
+            </a>
 
             <!-- 4. Apps -->
             <a
@@ -400,7 +414,7 @@ const systemDropdownItems = [
           <span class="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-ping inline-block"></span>
           // CORE_SYSTEMS_DOMAINS //
         </span>
-        <span class="opacity-70 text-[9px]">5 DOMAINS</span>
+        <span class="opacity-70 text-[9px]">4 DOMAINS</span>
       </div>
       <ul class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="list">
         {systemDropdownItems.map((item) => (
