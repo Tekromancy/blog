@@ -22,6 +22,7 @@ import menuLinuxSvg from "../assets/nav/menu-linux.svg";
 import menuK8sSvg from "../assets/nav/menu-k8s.svg";
 import menuAimlSvg from "../assets/nav/menu-aiml.svg";
 import menuSecSvg from "../assets/nav/menu-security.svg";
+import menuPodcastSvg from "../assets/nav/menu-podcast.svg";
 import menuEventsSvg from "../assets/nav/menu-events.svg";
 import menuAboutSvg from "../assets/nav/menu-about.svg";
 import menuTransmitSvg from "../assets/nav/menu-transmit.svg";
@@ -39,6 +40,7 @@ const systemDropdownItems = [
   { href: "/tags/kubernetes", label: "Kubernetes", svg: menuK8sSvg, desc: "Container Cloud Orchestration", shortDesc: "Cloud Native" },
   { href: "/tags/ai-ml", label: "AI / ML", svg: menuAimlSvg, desc: "vLLM, CUDA & Neural Models", shortDesc: "Neural Models" },
   { href: "/tags/security", label: "SecOps", svg: menuSecSvg, desc: "Hardening & CTF Wargames", shortDesc: "Hardening & CTF" },
+  { href: "https://security.tekromancy.com", label: "Podcast", svg: menuPodcastSvg, desc: "Weekly Security Dispatch", shortDesc: "Security Podcast" },
 ];
 ---
 
@@ -185,7 +187,7 @@ const systemDropdownItems = [
                       <span class="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-ping inline-block"></span>
                       // CORE_SYSTEMS_DOMAINS //
                     </span>
-                    <span class="opacity-70 text-[9px]">4 DOMAINS</span>
+                    <span class="opacity-70 text-[9px]">5 DOMAINS</span>
                   </div>
                   <div class="space-y-1">
                     {systemDropdownItems.map((item) => (
@@ -398,7 +400,7 @@ const systemDropdownItems = [
           <span class="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-ping inline-block"></span>
           // CORE_SYSTEMS_DOMAINS //
         </span>
-        <span class="opacity-70 text-[9px]">4 DOMAINS</span>
+        <span class="opacity-70 text-[9px]">5 DOMAINS</span>
       </div>
       <ul class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="list">
         {systemDropdownItems.map((item) => (
